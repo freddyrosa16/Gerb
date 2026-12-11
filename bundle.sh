@@ -4,7 +4,9 @@
 set -e
 cd "$(dirname "$0")"
 cargo build --release
-APP=target/Gerb.app
+# APP=... builds somewhere else, such as scripts/check.sh's copy, so the
+# Gerb in use is left alone.
+APP=${APP:-target/Gerb.app}
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp target/release/gerb "$APP/Contents/MacOS/Gerb"

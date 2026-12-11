@@ -2452,6 +2452,14 @@ impl Delegate {
             input_top_plain,
             input_top_strip,
         });
+        // GERB_SMOKE: started by scripts/check.sh to prove a new build opens
+        // its window; it quits by itself a moment later.
+        if std::env::var_os("GERB_SMOKE").is_some() {
+            let mtm = self.mtm();
+            after(3.0, move || {
+                NSApplication::sharedApplication(mtm).terminate(None)
+            });
+        }
         // Compare as it was left: on with its model, or off.
         let on = NSUserDefaults::standardUserDefaults().boolForKey(ns_string!("CompareOn"));
         let with = on

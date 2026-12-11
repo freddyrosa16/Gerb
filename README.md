@@ -290,6 +290,18 @@ is running to queue a message; it goes when the reply ends. "Send now" (or
 Command-Return) steers: the running reply stops and your message goes
 right away.
 
+## Changing Gerb safely
+
+Gerb can work on its own code: open its folder as a project and ask. The
+rules for that are in `AGENTS.md` (Claude Code reads it through
+`CLAUDE.md`), and three scripts keep a change from breaking the Gerb in use:
+
+- `scripts/check.sh`: formatting, lints, tests, a release build in
+  `target/staging`, and one launch of that build, which must open and quit.
+- `scripts/upgrade.sh`: puts a committed change that passes every check into
+  `target/Gerb.app`, keeping the old one.
+- `scripts/rollback.sh`: goes back to the Gerb before.
+
 ## Tests
 
 ```sh
