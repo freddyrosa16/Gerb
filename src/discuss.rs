@@ -318,6 +318,11 @@ pub fn why_agreed(reply: &str) -> String {
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
+    // A sentence that names a fact settles more than one that only
+    // restates the position, so quote the first such sentence if there is one.
+    if let Some(fact) = plain.split_inclusive(". ").find(|s| names_a_fact(s)) {
+        return shorten(fact.trim());
+    }
     let mut out = String::new();
     for sentence in plain.split_inclusive(". ") {
         if out.len() + sentence.len() > 240 && !out.is_empty() {
@@ -325,11 +330,31 @@ pub fn why_agreed(reply: &str) -> String {
         }
         out.push_str(sentence);
     }
-    let out = out.trim();
-    if out.chars().count() > 260 {
-        format!("{}…", out.chars().take(259).collect::<String>())
+    shorten(out.trim())
+}
+
+/// Whether a sentence gives a reason: a number, a source, or words like
+/// "because" or "convinced".
+fn names_a_fact(sentence: &str) -> bool {
+    let lower = sentence.to_lowercase();
+    sentence.chars().any(|c| c.is_ascii_digit())
+        || [
+            "because",
+            "convinced",
+            "source",
+            "according to",
+            "benchmark",
+        ]
+        .iter()
+        .any(|w| lower.contains(w))
+}
+
+/// Cuts text to a length that fits on the closing line.
+fn shorten(text: &str) -> String {
+    if text.chars().count() > 260 {
+        format!("{}…", text.chars().take(259).collect::<String>())
     } else {
-        out.to_string()
+        text.to_string()
     }
 }
 
@@ -459,7 +484,15 @@ mod tests {
         assert!(agreed("I agree. Go is the gentler start."));
         assert_eq!(
             why_agreed("I agree.\n\n**Go wins:** the Centrifugo benchmark held 1M sockets. More detail follows here."),
-            "Go wins: the Centrifugo benchmark held 1M sockets. More detail follows here."
+            "Go wins: the Centrifugo benchmark held 1M sockets."
+        );
+        assert_eq!(
+            why_agreed("I agree. That is a fair position. I was convinced because the 2024 survey found Go ships faster. Thanks."),
+            "I was convinced because the 2024 survey found Go ships faster."
+        );
+        assert_eq!(
+            why_agreed("I agree. Go is the gentler start. It reads simply."),
+            "Go is the gentler start. It reads simply."
         );
         assert!(!agreed("I disagree. Rust teaches more."));
         assert!(agreed("**Agreed** – nothing to add."));
