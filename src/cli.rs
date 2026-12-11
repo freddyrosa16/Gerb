@@ -221,6 +221,9 @@ fn claude_versions() -> Vec<(String, String)> {
                 let mut child = Command::new(&program)
                     .current_dir(&quiet)
                     .args(["-p", "--output-format", "stream-json", "--verbose"])
+                    // Saves nothing, so the check leaves no session behind
+                    // in Claude Code's lists.
+                    .arg("--no-session-persistence")
                     .args(["--model", alias, "--", "hi"])
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
@@ -522,11 +525,7 @@ pub fn run_turn(
     };
     // A chat's Codex runs as an app server kept between messages, which
     // answers sooner and takes a message in the middle of a reply.
-    if agent == Agent::Codex
-        && fork.chat.is_some()
-        && !choice.read_only
-        && choice.budget.is_none()
-        && choice.time_limit.is_none()
+    if agent == Agent::Codex && fork.chat.is_some() && !choice.read_only && choice.budget.is_none()
     {
         let sandbox = if workspace.as_os_str().is_empty() {
             "read-only"
@@ -552,7 +551,6 @@ pub fn run_turn(
         && fork.chat.is_some()
         && !choice.read_only
         && choice.budget.is_none()
-        && choice.time_limit.is_none()
         && fork.at.is_none();
     let sig = live_signature(model, choice, &folder);
     let reused = if keep {
@@ -623,15 +621,12 @@ pub fn run_turn(
                 if !choice.read_only {
                     command.args(["--thinking-display", "summarized"]);
                 }
-                if let Some(id) = session.as_deref() {
-                    command.args(["--resume", id]);
-                    // After a rewind, the conversation goes on from that turn,
-                    // as a new session.
-                    if let Some(at) = fork.at.as_deref() {
-                        command.arg(format!("--resume-session-at={at}"));
-                        command.arg("--fork-session");
-                    }
-                }
+                // Gerb's chats are Gerb's own: Claude Code saves nothing of
+                // them, so they don't show in Claude Code's or the Claude
+                // app's lists. A chat's conversation lives in its kept Claude
+                // Code; a new one is given the chat so far by Gerb (see
+                // `session::plan_turn`).
+                command.arg("--no-session-persistence");
                 // The globe decides whether Claude may use the web.
                 // With `=`, as these flags take a list and would swallow the
                 // message that follows them.
@@ -678,20 +673,19 @@ pub fn run_turn(
                 } else {
                     "workspace-write"
                 };
-                // Options go before `resume`, which takes fewer of its own.
+                // --ephemeral: Codex saves nothing of Gerb's chats, so they
+                // don't show in the Codex app.
                 command
                     .args([
                         "exec",
                         "--json",
+                        "--ephemeral",
                         "--skip-git-repo-check",
                         "--sandbox",
                         sandbox,
                     ])
                     .args(["--model", model]);
                 command.args(codex_options(choice, workspace.as_os_str().is_empty()));
-                if let Some(id) = session.as_deref() {
-                    command.args(["resume", id]);
-                }
                 command.arg(text);
             }
         }
@@ -1051,6 +1045,22 @@ fn start_reaper() {
     });
 }
 
+/// Whether a kept agent still holds this session's conversation. Gerb's
+/// sessions aren't saved by the agents, so one that isn't kept is gone.
+pub fn is_live(agent: Agent, session: &str) -> bool {
+    match agent {
+        Agent::Claude => LIVE.lock().is_ok_and(|mut all| {
+            all.iter_mut().any(|l| {
+                l.session.as_deref() == Some(session) && matches!(l.child.try_wait(), Ok(None))
+            })
+        }),
+        Agent::Codex => APPS.lock().is_ok_and(|mut all| {
+            all.iter_mut()
+                .any(|a| a.thread == session && matches!(a.child.try_wait(), Ok(None)))
+        }),
+    }
+}
+
 /// Closes every kept agent, when Gerb quits.
 pub fn close_all() {
     if let Ok(mut all) = LIVE.lock() {
@@ -1094,6 +1104,7 @@ fn claude_baseline(program: &Path, folder: &Path, model: &str) -> Vec<(String, u
         .current_dir(folder)
         .args([
             "-p",
+            "--no-session-persistence",
             "--output-format",
             "json",
             "--model",
@@ -1897,6 +1908,17 @@ impl Turn {
                     .collect();
                 self.tool_finished(id, tools::sources_text(&found), false, host);
             }
+            // An ephemeral run keeps no log to read tokens from; its end
+            // says them.
+            ("turn.completed", _) if event["usage"].is_object() => {
+                let usage = &event["usage"];
+                let n = |k: &str| usage[k].as_u64().unwrap_or(0);
+                self.spent = Some(crate::agent::Spent {
+                    input: n("input_tokens"),
+                    cached: n("cached_input_tokens"),
+                    output: n("output_tokens"),
+                });
+            }
             ("turn.failed", _) | ("error", _) => {
                 let message = event["error"]["message"]
                     .as_str()
@@ -2527,23 +2549,14 @@ fn start_app(
         "sandbox": sandbox,
         "approvalPolicy": "never",
     });
-    let opened = match session {
-        Some(thread) => {
-            let mut params = settings.clone();
-            params["threadId"] = json!(thread);
-            let id = app.request("thread/resume", params)?;
-            app.answer(id)
-        }
-        None => Err(String::new()),
-    };
-    let opened = match opened {
-        Ok(opened) => opened,
-        // A new chat, or a thread Codex can't find: a new thread.
-        Err(_) => {
-            let id = app.request("thread/start", settings)?;
-            app.answer(id)?
-        }
-    };
+    // An ephemeral thread: Codex saves nothing of it, so Gerb's chats
+    // don't show in the Codex app. A new one is given the chat so far by
+    // Gerb (see `session::plan_turn`).
+    let _ = session;
+    let mut settings = settings;
+    settings["ephemeral"] = json!(true);
+    let id = app.request("thread/start", settings)?;
+    let opened = app.answer(id)?;
     app.thread = opened["thread"]["id"]
         .as_str()
         .ok_or("Codex didn't open a thread.")?
@@ -2608,10 +2621,21 @@ fn codex_kept_turn(
     // Items whose words came in pieces, so the whole isn't shown again.
     let mut streamed: Vec<String> = Vec::new();
     let mut alive = true;
+    let began = std::time::Instant::now();
+    // What Codex reports as it goes: tokens, the context window, the plan.
+    let mut context: Option<ContextUse> = None;
+    let mut limit: Option<crate::limits::PlanLimit> = None;
     let result = loop {
         if cancel.load(Ordering::Relaxed) {
             alive = false;
             break Err("Stopped.".to_string());
+        }
+        if let Some(most) = choice.time_limit.filter(|most| began.elapsed() > *most) {
+            alive = false;
+            break Err(format!(
+                "Ended at this turn's time limit of {} seconds.",
+                most.as_secs()
+            ));
         }
         // A message sent while Codex works goes into this reply.
         if let Some(turn_id) = &turn_id {
@@ -2707,6 +2731,28 @@ fn codex_kept_turn(
                     turn.codex(&event, host, session);
                 }
             }
+            "thread/tokenUsage/updated" => {
+                let usage = &params["tokenUsage"];
+                let n = |part: &str, key: &str| usage[part][key].as_u64().unwrap_or(0);
+                turn.spent = Some(crate::agent::Spent {
+                    input: n("total", "inputTokens"),
+                    cached: n("total", "cachedInputTokens"),
+                    output: n("total", "outputTokens"),
+                });
+                if let Some(window) = usage["modelContextWindow"].as_u64() {
+                    let used = n("last", "totalTokens");
+                    context = Some(ContextUse {
+                        used,
+                        limit: window,
+                        // Codex doesn't say what the window holds, only how much.
+                        parts: vec![("Conversation".into(), used)],
+                        saved: None,
+                    });
+                }
+            }
+            "account/rateLimits/updated" => {
+                limit = crate::limits::from_codex_app(&params["rateLimits"]).or(limit);
+            }
             "error" if params["willRetry"] != true => {
                 turn.failed = params["error"]["message"].as_str().map(str::to_string);
             }
@@ -2740,18 +2786,15 @@ fn codex_kept_turn(
     } else {
         close_app(&mut app);
     }
-    if let Some(limit) = session.as_deref().and_then(codex_limit) {
+    if let Some(limit) = limit {
         host.emit(Event::Limit(limit));
-    }
-    if let Some(spent) = session.as_deref().and_then(codex_spent) {
-        turn.spent = Some(spent);
     }
     let spent = turn.spent_so_far();
     if spent.total() > 0 {
         host.emit(Event::Spent(spent));
     }
     turn.finish(host);
-    if let Some(usage) = session.as_deref().and_then(codex_context) {
+    if let Some(usage) = context {
         host.emit(Event::Context(usage));
     }
     messages.extend(turn.into_messages());

@@ -488,7 +488,12 @@ pub fn spawn(mut workspace: PathBuf, saved: Vec<Saved>, file: Option<PathBuf>) -
                             (&asked, &kept),
                             &mut host,
                             &cancel_flag,
-                            &mut cli::Fork::default(),
+                            // Kept between turns, so each side keeps the
+                            // debate in mind without being told it again.
+                            &mut cli::Fork {
+                                chat: Some(chat),
+                                ..Default::default()
+                            },
                             (chat, &outbox),
                         );
                         turns = turn + 1;
@@ -906,13 +911,28 @@ fn plan_turn(
         .position(|s| s.agent == key)
         .or_else(|| saved.sessions.iter().position(|s| s.agent.is_empty()));
     let mut session = slot.map(|i| saved.sessions[i].id.clone());
-    let seen = slot.map_or(0, |i| saved.sessions[i].seen);
+    let mut seen = slot.map_or(0, |i| saved.sessions[i].seen);
+    // The agents keep nothing of Gerb's chats on disk, so a session lives
+    // only while its agent is kept running. Once it is gone, a fresh one is
+    // given the whole chat so far, the same way a chat moves between models.
+    let gone = session
+        .as_deref()
+        .is_some_and(|id| !cli::is_live(which, id))
+        || fork.at.is_some();
+    // Only a move to another agent is worth a line in the chat.
+    let moved = seen < saved.messages.len();
+    if gone {
+        session = None;
+        seen = 0;
+    }
     let missed = &saved.messages[seen.min(saved.messages.len())..];
     let turns = crate::handoff::turns(missed);
     let prompt = if turns == 0 {
         asked.to_string()
     } else {
-        let _ = outbox.send(UiEvent::HandedOff { chat, turns });
+        if moved {
+            let _ = outbox.send(UiEvent::HandedOff { chat, turns });
+        }
         crate::handoff::brief(missed, asked)
     };
     // A fork point belongs to Claude's own session.

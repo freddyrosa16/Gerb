@@ -80,6 +80,28 @@ pub fn from_codex(rate_limits: &Value) -> Option<PlanLimit> {
     best
 }
 
+/// From the `rateLimits` the Codex app server sends, which name the same
+/// numbers in camelCase.
+pub fn from_codex_app(rate_limits: &Value) -> Option<PlanLimit> {
+    let mut best: Option<PlanLimit> = None;
+    for key in ["primary", "secondary"] {
+        let window = &rate_limits[key];
+        let Some(used) = window["usedPercent"].as_f64() else {
+            continue;
+        };
+        let limit = PlanLimit {
+            plan: "ChatGPT",
+            percent: used,
+            window: window_name(window["windowDurationMins"].as_u64().unwrap_or(0)),
+            resets_at: window["resetsAt"].as_u64().unwrap_or(0),
+        };
+        if best.as_ref().is_none_or(|b| limit.percent > b.percent) {
+            best = Some(limit);
+        }
+    }
+    best
+}
+
 impl PlanLimit {
     /// Kept between launches as "percent|window|resets_at", so the usage
     /// shows before the first reply.
@@ -137,6 +159,16 @@ mod tests {
         assert_eq!(limit.window, "5-hour");
         assert!((limit.percent - 60.0).abs() < 0.01);
         assert_eq!(limit.short(), "60% of your 5-hour Claude limit");
+    }
+
+    #[test]
+    fn the_codex_app_server_reports_too() {
+        let limits =
+            json!({"primary": {"usedPercent": 4, "windowDurationMins": 10080, "resetsAt": 5}});
+        assert_eq!(
+            from_codex_app(&limits).unwrap().short(),
+            "4% of your weekly ChatGPT limit"
+        );
     }
 
     #[test]

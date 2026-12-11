@@ -2770,10 +2770,11 @@ impl Delegate {
             .unwrap_or((None, None, None));
         let (tag_id, logo) = tag.unwrap_or_else(|| views.picker.chosen_tag());
         views.meter.set_model(&tag_id, &logo);
-        let claude = model
-            .or_else(|| views.picker.chosen())
-            .is_some_and(|m| m.starts_with(crate::cli::CLAUDE));
-        views.meter.set_can_compact(claude);
+        // Compacting asked Claude Code to shorten a saved session; Gerb's
+        // sessions aren't saved any more (so they stay out of Claude Code's
+        // lists), and a running Claude Code compacts on its own.
+        let _ = model;
+        views.meter.set_can_compact(false);
         views.meter.set_usage(usage);
     }
 
