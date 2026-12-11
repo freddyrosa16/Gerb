@@ -1,0 +1,19 @@
+[package]
+name = "gerb"
+version = "0.1.0"
+edition = "2021"
+description = "Gerb: a native macOS AI agent harness written in Rust"
+
+[dependencies]
+serde_json = "1"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+block2 = "0.6"
+objc2-user-notifications = "0.3"
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKWebViewConfiguration", "WKNavigation", "objc2-core-foundation"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

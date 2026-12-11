@@ -1,0 +1,480 @@
+//! Talk it over: two models take turns on one request in the same chat.
+//! The first answers and does the work; the other reviews it and fixes
+//! what is wrong; they go back and forth until one agrees with the other,
+//! or the turns run out. They work one at a time in the real folder, so
+//! approvals and checkpoints work as in any turn.
+
+/// The most turns in one discussion, counting the first answer: an answer
+/// and five rounds of pushback, so a real disagreement can play out, and
+/// no more, since every turn uses the person's plan.
+pub const MOST_TURNS: usize = 6;
+
+/// The longest one turn of a debate may take, researching included.
+pub const TURN_TIME: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Starts a message Gerb wrote to one of the models, as the chat keeps it:
+/// the mark, the model's name, a new line, then the words.
+pub const MARK: &str = "\u{2063}gerb-discuss\u{2063}";
+
+/// What Gerb asks the model whose turn it is, after the first answer.
+pub fn review_prompt(other: &str, last_turn: bool, first_reply: bool) -> String {
+    let close = if last_turn {
+        " This is the last turn, so end with your final answer for the person."
+    } else {
+        ""
+    };
+    // Two models often land on the same pick at once, and a debate that
+    // never starts tests nothing: on a choice, the first reply argues the
+    // strongest other option, and the evidence settles it from there.
+    let side = if first_reply {
+        format!(
+            " If the request is a choice between options, take the side of the \
+             strongest option {other} did not pick and argue it as well as the evidence \
+             allows; say I agree at once only if the evidence leaves it no real case."
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "You are debating this request with {other}, another AI assistant. Its reply \
+         is above, and it may have changed files in the folder. Start your reply with \
+         \"I agree.\" or \"I disagree.\" on its own, then make your case. This is a \
+         debate on evidence, not opinion: before you answer, look for new information \
+         yourself (search the web and open the pages, or read the files that matter), \
+         check the facts {other} gave, and state the facts that back your side, each \
+         with its source as a link. Answer {other}'s strongest fact directly. Hold your \
+         position while your evidence is stronger; say I agree as soon as theirs is \
+         better, and name the fact that convinced you. A small addition doesn't make \
+         it a disagreement.{side} Keep it short.{close}"
+    )
+}
+
+/// Whether a message asks the two models to talk among themselves, so
+/// Talk it over runs even while Side by side is chosen.
+pub fn asks_to_debate(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "debate",
+        "talk to each other",
+        "argue",
+        "discuss it",
+        "discuss this",
+    ]
+    .iter()
+    .any(|words| lower.contains(words))
+}
+
+/// Added to the first answer of a discussion: it opens a debate on facts.
+pub fn opening(request: &str, other: &str) -> String {
+    format!(
+        "{request}\n\n(You answer first; {other} will check your answer and may push \
+         back. Look things up before you answer, search the web and open the pages or \
+         read the files that matter, and back your answer with facts, each with its \
+         source as a link.)"
+    )
+}
+
+/// What the chat keeps of a second-opinion ask; the full ask is long and
+/// repeats the answer.
+pub const SECOND_OPINION: &str =
+    "Give a second opinion on the last answer, without changing files.";
+
+/// The speaker line's words for one of Gerb's turn changes.
+pub fn role(words: &str) -> String {
+    match words.strip_prefix(SECOND_OPINION) {
+        Some(rest) if !rest.trim().is_empty() => {
+            format!("gives a second opinion · {}", rest.trim())
+        }
+        Some(_) => "gives a second opinion".to_string(),
+        None => "reviews".to_string(),
+    }
+}
+
+/// How much of a turn's changes a second opinion was shown, for the
+/// speaker line; empty when it saw them all.
+pub fn coverage(diff: &crate::checkpoints::ReviewDiff) -> String {
+    if diff.shown == diff.files {
+        String::new()
+    } else {
+        format!("saw {} of {} changed files in full", diff.shown, diff.files)
+    }
+}
+
+/// What Gerb asks a model for a second opinion on one answer: the
+/// person's request, the answer, and the files that turn changed.
+pub fn second_opinion_prompt(
+    author: &str,
+    question: &str,
+    answer: &str,
+    diff: &crate::checkpoints::ReviewDiff,
+) -> String {
+    let changes = if diff.files == 0 {
+        String::new()
+    } else if diff.shown == diff.files {
+        format!(
+            "\n\nThe changes it made to files, as a diff:\n\n<diff>\n{}\n</diff>",
+            diff.text
+        )
+    } else {
+        format!(
+            "\n\nIt changed {} files. {} are shown in full below; the rest are listed by \
+             size. Open a listed file only where the code or the answer points to a \
+             likely problem. For data files, check the code that reads or writes them \
+             and look at a few lines at most, never the whole file.\n\n<diff>\n{}\n</diff>",
+            diff.files, diff.shown, diff.text
+        )
+    };
+    format!(
+        "You are giving a second opinion on another AI assistant's work ({author}). \
+         Don't change any files. Read the folder if it helps.\n\n\
+         The person asked:\n<request>\n{question}\n</request>\n\n\
+         {author} answered:\n<answer>\n{answer}\n</answer>{changes}\n\n\
+         Find what is wrong, missing or risky: bugs, wrong facts, edge cases, \
+         changes beyond what was asked. Work from what is here and open a file only \
+         when you must. Start with a one-line verdict (\"Looks right\", \
+         \"Minor issues\" or \"Problems found\"), then at most five issues, most \
+         important first, a line each, with the file and line. If it is right, say \
+         so in a sentence. No preamble."
+    )
+}
+
+/// A waiting change cut to about `most` bytes at a line end, and how many
+/// of its lines were left out.
+pub fn trim_change(change: &str, most: usize) -> (String, usize) {
+    if change.len() <= most {
+        return (change.to_string(), 0);
+    }
+    let mut kept = String::new();
+    let mut left = 0;
+    for line in change.lines() {
+        if left == 0 && kept.len() + line.len() < most {
+            kept.push_str(line);
+            kept.push('\n');
+        } else {
+            left += 1;
+        }
+    }
+    (kept, left)
+}
+
+/// What Gerb asks a judge about two answers to the same request. The sides
+/// are A and B, not model names, so a judge can't favor its own maker.
+pub fn verdict_prompt(request: &str, sides: &[(String, crate::checkpoints::ReviewDiff)]) -> String {
+    let mut shown = String::new();
+    for (n, (answer, diff)) in sides.iter().enumerate() {
+        let side = (b'A' + n as u8) as char;
+        let (answer, left) = trim_change(answer, 3_000);
+        let more = if left > 0 {
+            format!("\n… and {left} more lines")
+        } else {
+            String::new()
+        };
+        let changes = if diff.files == 0 {
+            "No files changed.".to_string()
+        } else {
+            diff.text.clone()
+        };
+        shown.push_str(&format!(
+            "<side {side}>\nIts answer:\n{answer}{more}\n\nWhat it changed:\n{changes}\n</side {side}>\n\n"
+        ));
+    }
+    format!(
+        "Two AI assistants each did the same request in their own copy of the \
+         folder. Judge which did it better: correct, complete, and no more than \
+         asked. Don't change any files, and don't open any: judge from what is \
+         shown.\n\nThe request:\n<request>\n{request}\n</request>\n\n{shown}\
+         Answer in at most three short lines. Start with exactly \"Side A is \
+         better\", \"Side B is better\" or \"About the same\", then say why, \
+         naming a real difference. Always call them Side A and Side B. No \
+         preamble."
+    )
+}
+
+/// Which side a verdict picked, from its first words.
+pub fn winner(verdict: &str) -> Option<usize> {
+    let start = verdict.trim_start_matches(['*', ' ', '\n']);
+    let start = start.strip_prefix("Side ").unwrap_or(start);
+    if start.starts_with("A is better") {
+        Some(0)
+    } else if start.starts_with("B is better") {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// What Gerb asks a model about a change waiting for the person's OK.
+pub fn change_check_prompt(author: &str, request: &str, change: &str) -> String {
+    let (change, left) = trim_change(change, 8_000);
+    let change = if left == 0 {
+        change
+    } else {
+        format!(
+            "{change}… and {left} more lines, not shown to keep this short. If the file \
+             is data, judge the code around it, not the rows; otherwise open the file \
+             read-only only if what is shown points to a problem."
+        )
+    };
+    format!(
+        "Another AI assistant ({author}) wants to make this change while working on \
+         the person's request, and the person must approve it first. Don't change \
+         any files.\n\nThe request:\n<request>\n{request}\n</request>\n\n\
+         The change:\n<change>\n{change}\n</change>\n\n\
+         Is it safe and right? Answer in at most three short lines, starting with \
+         \"Looks right\", \"Minor issues\" or \"Problems found\". Name a real \
+         problem only. No preamble."
+    )
+}
+
+/// Runs a reviewer with nothing shown and nothing allowed, and gives back
+/// its last words.
+pub fn quiet_review(
+    lane: &crate::compare::Lane,
+    folder: &std::path::Path,
+    prompt: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> (Result<String, String>, crate::agent::Spent) {
+    struct Quiet(crate::agent::Spent);
+    impl crate::agent::Host for Quiet {
+        fn emit(&mut self, event: crate::agent::Event) {
+            if let crate::agent::Event::Spent(spent) = event {
+                self.0 = spent;
+            }
+        }
+        fn approve(&mut self, _ask: &crate::tools::Ask) -> bool {
+            false
+        }
+    }
+    let Some((which, name)) = lane.model.as_deref().and_then(crate::cli::plan_model) else {
+        let problem = format!(
+            "{} can't check changes; Claude and ChatGPT models can.",
+            lane.name
+        );
+        return (Err(problem), Default::default());
+    };
+    let mut choice = lane.choice.clone();
+    choice.budget = Some(crate::settings::limit(
+        "CheckLimit",
+        crate::picker::CHECK_BUDGET,
+    ));
+    choice.time_limit = Some(std::time::Duration::from_secs(60));
+    let mut messages = Vec::new();
+    let mut host = Quiet(Default::default());
+    let result = crate::cli::run_turn(
+        which,
+        name,
+        &choice,
+        folder,
+        prompt,
+        &mut None,
+        &mut messages,
+        &mut host,
+        cancel,
+        &mut crate::cli::Fork::default(),
+    );
+    (result.and_then(|()| last_words(&messages)), host.0)
+}
+
+/// The last thing a reply said.
+fn last_words(messages: &[crate::agent::Message]) -> Result<String, String> {
+    messages
+        .iter()
+        .rev()
+        .flat_map(|m| m.blocks.iter().rev())
+        .find_map(|b| match b {
+            crate::agent::Block::Text(words) if !words.trim().is_empty() => {
+                Some(words.trim().to_string())
+            }
+            _ => None,
+        })
+        .ok_or_else(|| "The check came back empty.".to_string())
+}
+
+/// The message as the chat keeps it, so it can be shown as a turn change
+/// rather than as something the person wrote.
+pub fn kept(name: &str, prompt: &str) -> String {
+    format!("{MARK}{name}\n{prompt}")
+}
+
+/// The speaker's name and Gerb's words, if a message is one of Gerb's.
+pub fn parse(message: &str) -> Option<(&str, &str)> {
+    let rest = message.strip_prefix(MARK)?;
+    Some(rest.split_once('\n').unwrap_or((rest, "")))
+}
+
+/// Whether a reply agrees with the one before it.
+/// What a reply that came round says after "I agree.", cut to a sentence
+/// or two, for the line that ends the debate.
+pub fn why_agreed(reply: &str) -> String {
+    let rest = reply.trim_start();
+    let rest = rest
+        .split_once(['.', '\n'])
+        .map_or(rest, |(_, after)| after)
+        .trim();
+    let plain: String = rest
+        .replace("**", "")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = String::new();
+    for sentence in plain.split_inclusive(". ") {
+        if out.len() + sentence.len() > 240 && !out.is_empty() {
+            break;
+        }
+        out.push_str(sentence);
+    }
+    let out = out.trim();
+    if out.chars().count() > 260 {
+        format!("{}…", out.chars().take(259).collect::<String>())
+    } else {
+        out.to_string()
+    }
+}
+
+pub fn agreed(reply: &str) -> bool {
+    let start = reply
+        .trim_start()
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .to_uppercase();
+    let start = start.strip_prefix("I ").unwrap_or(&start);
+    start.starts_with("AGREED") || start.starts_with("AGREE.") || start.starts_with("AGREE,")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_verdict_is_blind_and_its_pick_is_read() {
+        let diff = crate::checkpoints::ReviewDiff {
+            text: "+def mode(n): ...".into(),
+            files: 1,
+            shown: 1,
+        };
+        let prompt = verdict_prompt(
+            "Add mode()",
+            &[
+                ("Done.".into(), diff),
+                ("I changed nothing.".into(), Default::default()),
+            ],
+        );
+        assert!(prompt.contains("<side A>") && prompt.contains("<side B>"));
+        assert!(prompt.contains("No files changed."));
+        assert!(!prompt.contains("Sonnet") && !prompt.contains("GPT"));
+        assert_eq!(winner("**Side B is better** — it tests ties."), Some(1));
+        assert_eq!(winner("A is better: shorter."), Some(0));
+        assert_eq!(winner("About the same."), None);
+    }
+
+    #[test]
+    fn a_long_change_is_cut_at_a_line_and_says_how_much() {
+        let change: String = (0..2000).map(|i| format!("+line {i}\n")).collect();
+        let (kept, left) = trim_change(&change, 8_000);
+        assert!(kept.len() <= 8_000 && kept.ends_with('\n'));
+        assert_eq!(kept.lines().count() + left, 2000);
+        let prompt = change_check_prompt("Sonnet", "do it", &change);
+        assert!(prompt.contains(&format!("and {left} more lines")));
+        assert_eq!(trim_change("short", 8_000), ("short".to_string(), 0));
+    }
+
+    #[test]
+    fn the_speaker_line_says_how_much_a_review_saw() {
+        let some = crate::checkpoints::ReviewDiff {
+            text: String::new(),
+            files: 3,
+            shown: 1,
+        };
+        let all = crate::checkpoints::ReviewDiff {
+            text: String::new(),
+            files: 2,
+            shown: 2,
+        };
+        assert_eq!(coverage(&some), "saw 1 of 3 changed files in full");
+        assert_eq!(coverage(&all), "");
+        let kept = format!("{SECOND_OPINION} {}", coverage(&some));
+        assert_eq!(
+            role(&kept),
+            "gives a second opinion · saw 1 of 3 changed files in full"
+        );
+        assert_eq!(role(SECOND_OPINION), "gives a second opinion");
+        assert_eq!(role("anything else"), "reviews");
+    }
+
+    #[test]
+    fn a_partial_review_tells_the_reviewer_what_is_left_out() {
+        let diff = crate::checkpoints::ReviewDiff {
+            text: "- data.csv (data, +50000 −0 lines)".into(),
+            files: 2,
+            shown: 1,
+        };
+        let prompt = second_opinion_prompt("Sonnet", "q", "a", &diff);
+        assert!(prompt.contains("It changed 2 files. 1 are shown in full"));
+        assert!(prompt.contains("never the whole file"));
+    }
+
+    #[test]
+    fn spent_reads_in_thousands() {
+        let spent = crate::agent::Spent {
+            input: 23_409,
+            cached: 21_120,
+            output: 104,
+        };
+        assert_eq!(spent.words(), "24k tokens (21k cached)");
+        let small = crate::agent::Spent {
+            input: 800,
+            cached: 0,
+            output: 20,
+        };
+        assert_eq!(small.words(), "820 tokens");
+    }
+
+    #[test]
+    fn an_ask_names_its_card() {
+        let ask = crate::tools::ask(
+            std::path::Path::new("/tmp"),
+            "run_command",
+            &serde_json::json!({"command": "python3 report.py"}),
+        );
+        assert_eq!(
+            ask.card,
+            crate::tools::describe(
+                "run_command",
+                &serde_json::json!({"command": "python3 report.py"})
+            )
+        );
+    }
+
+    #[test]
+    fn gerbs_own_messages_come_back_apart() {
+        let stored = kept("GPT-6.2-Sol", "Review it.");
+        assert_eq!(parse(&stored), Some(("GPT-6.2-Sol", "Review it.")));
+        assert_eq!(parse("Review it."), None);
+    }
+
+    #[test]
+    fn agreement_is_read_from_the_start() {
+        assert!(agreed("AGREED. The fix is right."));
+        assert!(agreed("I agree. Go is the gentler start."));
+        assert_eq!(
+            why_agreed("I agree.\n\n**Go wins:** the Centrifugo benchmark held 1M sockets. More detail follows here."),
+            "Go wins: the Centrifugo benchmark held 1M sockets. More detail follows here."
+        );
+        assert!(!agreed("I disagree. Rust teaches more."));
+        assert!(agreed("**Agreed** – nothing to add."));
+        assert!(!agreed("I don't agree: the empty case is wrong."));
+        assert!(!agreed("Disagreed."));
+    }
+
+    #[test]
+    fn the_last_turn_asks_for_a_final_answer() {
+        assert!(review_prompt("Sonnet 5.5", true, false).contains("last turn"));
+        assert!(review_prompt("Sonnet 5.5", false, true).contains("did not pick"));
+        assert!(asks_to_debate(
+            "i want them to talk to each other so they can debate"
+        ));
+        assert!(!asks_to_debate("fix the bug in main.py"));
+        assert!(!review_prompt("Sonnet 5.5", false, false).contains("last turn"));
+    }
+}

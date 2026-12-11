@@ -1,0 +1,24 @@
+Brand logos in this folder come from Rune Icons (https://www.runeicons.com/brands).
+Each logo keeps the license it was published under, as Rune Icons lists it:
+
+  ollama.svg     Ollama      CC0-1.0
+  anthropic.svg  Anthropic   CC0-1.0
+  qwen.svg       Qwen        MIT
+  openai.svg     OpenAI      MIT
+
+  Web search sources:
+  github.svg, youtube.svg, python.svg, medium.svg, npm.svg, docker.svg,
+  x.svg, apple.svg, google.svg, hugging-face.svg, cloudflare.svg,
+  gitlab.svg, go.svg, typescript.svg, vercel.svg            CC0-1.0
+  devto.svg, microsoft.svg                                  MIT
+  rust.svg (Rust Foundation)                                CC-BY-SA-4.0
+    The Rust logo is shared under CC BY-SA 4.0; the re-framed file here is
+    shared under the same license.
+
+The files were only re-framed (a square viewBox with a little padding); the
+artwork is unchanged.
+
+These logos are trademarks of their owners. Gerb uses each one only to name
+the matching model maker in its model picker, or the matching site
+in web search results. Gerb is not affiliated
+with or endorsed by any of these companies.
