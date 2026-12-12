@@ -663,10 +663,13 @@ pub fn run_turn(
                     // One memory for every model: Claude Code's own is off,
                     // and Gerb's comes in through its snapshot and tools.
                     command.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
-                    let (me, args) = &memory.server;
-                    let config = json!({"mcpServers": {"memory": {"command": me, "args": args}}});
-                    command.arg(format!("--mcp-config={config}"));
-                    allowed.extend(["mcp__memory__remember", "mcp__memory__search_memory"]);
+                    if crate::memory::design().tools {
+                        let (me, args) = &memory.server;
+                        let config =
+                            json!({"mcpServers": {"memory": {"command": me, "args": args}}});
+                        command.arg(format!("--mcp-config={config}"));
+                        allowed.extend(["mcp__memory__remember", "mcp__memory__search_memory"]);
+                    }
                     rule.push_str(&memory.snapshot);
                 }
                 if !allowed.is_empty() {
@@ -917,6 +920,66 @@ create or change files, and don't run commands. ";
 
 /// Codex's settings for a turn, the same for `exec` and the app server.
 /// `plain` for a chat with no folder.
+/// Tokens used by `ask_once`, all told, so tests can count what learning
+/// after a turn costs.
+pub static ASKED_TOKENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// One prompt to a Claude or ChatGPT model, with no tools and no memory,
+/// and its answer: for Gerb's own small jobs, such as picking out what to
+/// remember after a turn.
+pub fn ask_once(agent: Agent, model: &str, prompt: &str) -> Option<String> {
+    struct Words(String);
+    impl Host for Words {
+        fn emit(&mut self, event: Event) {
+            match event {
+                Event::Text(words) => self.0.push_str(&words),
+                Event::Spent(spent) => {
+                    ASKED_TOKENS.fetch_add(spent.total(), Ordering::Relaxed);
+                }
+                _ => {}
+            }
+        }
+        fn approve(&mut self, _ask: &tools::Ask) -> bool {
+            false
+        }
+    }
+    let mut words = Words(String::new());
+    let choice = Choice {
+        effort: Some("low".into()),
+        read_only: true,
+        time_limit: Some(Duration::from_secs(120)),
+        ..Default::default()
+    };
+    run_turn(
+        agent,
+        model,
+        &choice,
+        Path::new(""),
+        prompt,
+        &mut None,
+        &mut Vec::new(),
+        &mut words,
+        &AtomicBool::new(false),
+        &mut Fork::default(),
+    )
+    .ok()?;
+    Some(words.0)
+}
+
+/// The plan's smallest model, for Gerb's own small jobs: Haiku on Claude,
+/// a Luna model on ChatGPT, else the chat's own model.
+pub fn smallest_model(agent: Agent, chat_model: &str) -> String {
+    match agent {
+        Agent::Claude => "haiku".to_string(),
+        Agent::Codex => models(Agent::Codex)
+            .into_iter()
+            .map(|m| m.id)
+            .filter(|id| id.contains("luna"))
+            .max_by(|a, b| a.cmp(b))
+            .unwrap_or_else(|| chat_model.to_string()),
+    }
+}
+
 /// Whether a Codex tool server call is one of Gerb's own tools.
 fn is_gerb_tool(name: &Value) -> bool {
     matches!(
@@ -1009,14 +1072,16 @@ fn codex_options(choice: &Choice, plain: bool, memory: Option<&MemoryRun>) -> Ve
         }
     }
     if let Some(memory) = memory {
-        let quote = |s: &str| serde_json::to_string(s).unwrap_or_default();
-        let (me, args) = &memory.server;
-        c(format!("mcp_servers.memory.command={}", quote(me)));
-        let args: Vec<String> = args.iter().map(|a| quote(a)).collect();
-        c(format!("mcp_servers.memory.args=[{}]", args.join(",")));
-        // Saving a note is checked by Gerb itself (the person's own
-        // words, no orders, no secrets), so Codex needn't ask.
-        c("mcp_servers.memory.default_tools_approval_mode=\"approve\"".into());
+        if crate::memory::design().tools {
+            let quote = |s: &str| serde_json::to_string(s).unwrap_or_default();
+            let (me, args) = &memory.server;
+            c(format!("mcp_servers.memory.command={}", quote(me)));
+            let args: Vec<String> = args.iter().map(|a| quote(a)).collect();
+            c(format!("mcp_servers.memory.args=[{}]", args.join(",")));
+            // Saving a note is checked by Gerb itself (the person's own
+            // words, no orders, no secrets), so Codex needn't ask.
+            c("mcp_servers.memory.default_tools_approval_mode=\"approve\"".into());
+        }
         rule.push_str(&memory.snapshot);
     }
     if !rule.is_empty() {

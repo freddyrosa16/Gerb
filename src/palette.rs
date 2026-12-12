@@ -14,6 +14,7 @@ pub enum Action {
     NewChat,
     OpenFolder,
     Settings,
+    Memory,
     Web,
     Compare,
     Attach,

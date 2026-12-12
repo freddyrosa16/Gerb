@@ -110,19 +110,21 @@ impl Settings {
         attachments.setTextColor(Some(&NSColor::secondaryLabelColor()));
         let clear = button(mtm, "Move to Trash", target, sel!(clearAttachments:));
         let show = button(mtm, "Show in Finder", target, sel!(showData:));
+        let memory = button(mtm, "Show Memory…", target, sel!(showMemory:));
 
         let files = NSStackView::new(mtm);
         files.setSpacing(8.0);
         files.addArrangedSubview(&attachments);
         files.addArrangedSubview(&clear);
 
-        let rows: [(&str, Vec<&NSView>); 6] = [
+        let rows: [(&str, Vec<&NSView>); 7] = [
             ("Appearance:", vec![&look]),
             ("Web search:", vec![&web]),
             ("Second opinion limit:", vec![&review]),
             ("Quick check limit:", vec![&check]),
             ("Attachments:", vec![&files]),
             ("Chats:", vec![&show]),
+            ("Memory:", vec![&memory]),
         ];
         let grid = NSGridView::new(mtm);
         grid.setRowSpacing(12.0);

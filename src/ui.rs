@@ -181,6 +181,7 @@ struct Ivars {
     palette: RefCell<Option<crate::palette::Palette>>,
     /// The Settings window, made the first time it opens.
     settings: OnceCell<crate::settings::Settings>,
+    memory_window: OnceCell<crate::memory_view::MemoryWindow>,
     /// Files added to the next message, as picked or dropped.
     attached: RefCell<Vec<PathBuf>>,
     /// Tools the person chose "Always allow" for, chat by chat.
@@ -838,6 +839,29 @@ define_class!(
             settings.show(WEB_SEARCH_ON.load(Ordering::Relaxed));
         }
 
+        /// The Memory window: every note, with Forget.
+        #[unsafe(method(showMemory:))]
+        fn show_memory(&self, _sender: Option<&AnyObject>) {
+            let window = self
+                .ivars()
+                .memory_window
+                .get_or_init(|| crate::memory_view::MemoryWindow::new(self.mtm()));
+            window.show(self);
+        }
+
+        #[unsafe(method(forgetNote:))]
+        fn forget_note(&self, sender: &NSButton) {
+            if let Some(path) = crate::memory::file() {
+                match crate::memory::forget(&path, sender.tag() as u64) {
+                    Ok(()) => self.toast("Forgotten"),
+                    Err(problem) => self.toast(&format!("Couldn't forget it: {problem}")),
+                }
+            }
+            if let Some(window) = self.ivars().memory_window.get() {
+                window.reload(self);
+            }
+        }
+
         #[unsafe(method(settingWeb:))]
         fn setting_web(&self, sender: &NSButton) {
             let on = sender.state() == NSControlStateValueOn;
@@ -1363,6 +1387,7 @@ impl Delegate {
             pending: RefCell::new(None),
             attached: RefCell::new(Vec::new()),
             settings: OnceCell::new(),
+            memory_window: OnceCell::new(),
             palette: RefCell::new(None),
             favicons: RefCell::new(Vec::new()),
             activity_bodies: RefCell::new(Vec::new()),
@@ -3635,6 +3660,7 @@ impl Delegate {
             ),
             item("Show checkpoints", "", Action::Checkpoints),
             item("Settings…", "⌘,", Action::Settings),
+            item("Memory…", "", Action::Memory),
         ];
         if !self.views().git.isHidden() {
             items.insert(3, item("Show git changes", "", Action::Git));
@@ -3799,6 +3825,7 @@ impl Delegate {
                 Action::NewChat => msg_send![self, newChat: none],
                 Action::OpenFolder => msg_send![self, openFolder: none],
                 Action::Settings => msg_send![self, showSettings: none],
+                Action::Memory => msg_send![self, showMemory: none],
                 Action::Web => msg_send![self, toggleWeb: none],
                 Action::Compare => msg_send![self, toggleCompare: none],
                 Action::Attach => msg_send![self, attachFiles: none],

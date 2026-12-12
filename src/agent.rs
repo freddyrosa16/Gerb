@@ -316,7 +316,12 @@ pub fn run_turn(
             _ => !workspace.as_os_str().is_empty(),
         })
         // Gerb Memory's tools, as Claude and ChatGPT have them.
-        .chain(crate::memory::on().then(memory_specs).into_iter().flatten())
+        .chain(
+            (crate::memory::on() && crate::memory::design().tools)
+                .then(memory_specs)
+                .into_iter()
+                .flatten(),
+        )
         .collect();
     let mut searches = 0;
     // A small model often answers with links when a picture was asked for;

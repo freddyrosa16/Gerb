@@ -270,6 +270,32 @@ fn open(method: &str, path: &str, body: Option<&[u8]>) -> Result<TcpStream, Stri
     Ok(stream)
 }
 
+/// One short answer as JSON from a local model, without streaming: for
+/// Gerb's own small jobs, such as picking out what to remember. None when
+/// Ollama isn't running or doesn't answer in time.
+pub fn ask_json(model: &str, system: &str, user: &str, timeout: Duration) -> Option<Value> {
+    let body = json!({
+        "model": model,
+        "stream": false,
+        "format": "json",
+        "think": false,
+        "options": {"temperature": 0},
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    });
+    let bytes = request(
+        "POST",
+        "/api/chat",
+        Some(body.to_string().as_bytes()),
+        timeout,
+    )
+    .ok()?;
+    let reply: Value = serde_json::from_slice(&bytes).ok()?;
+    serde_json::from_str(reply["message"]["content"].as_str()?).ok()
+}
+
 /// A whole response, for small requests such as the model list.
 #[cfg_attr(test, allow(dead_code))]
 fn request(

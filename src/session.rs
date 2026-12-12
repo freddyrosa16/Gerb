@@ -736,6 +736,7 @@ fn own_turn(
     let notes_before = crate::memory::count();
     // Slash commands always go to the stand-in: they are exact, instant,
     // and need no model.
+    let local = model.clone().filter(|_| subscription.is_none());
     let model: Box<dyn Model> = match model {
         Some(name) if !text.starts_with('/') && subscription.is_none() => {
             Box::new(Ollama { model: name })
@@ -751,8 +752,8 @@ fn own_turn(
         stop,
         effort,
     );
-    if result.is_ok() && !text.starts_with('/') {
-        keep_if_said(workspace, text, notes_before, chat, outbox);
+    if let Some(local) = local.filter(|_| result.is_ok() && !text.starts_with('/')) {
+        keep_if_said(workspace, text, notes_before, (chat, outbox), (None, local));
     }
     end_checkpoint(saved, workspace, &result, None, chat, outbox);
     result
@@ -833,7 +834,13 @@ fn plan_turn(
         *stored = Message::user_text(kept);
     }
     if result.is_ok() {
-        keep_if_said(workspace, kept, notes_before, chat, outbox);
+        keep_if_said(
+            workspace,
+            kept,
+            notes_before,
+            (chat, outbox),
+            (Some(which), name.to_string()),
+        );
     }
     if let Some(id) = session {
         if let Some(i) = slot {
@@ -851,21 +858,38 @@ fn plan_turn(
     result
 }
 
-/// Gerb's own save, when the person said something lasting and the model
-/// saved nothing; the chat says so.
+/// What memory saves after a turn besides the model's own tool, on its
+/// own thread so the turn ends at once; the chat says what was kept.
+/// `model` is the chat's: a Claude or ChatGPT model's agent and name, or a
+/// local model's name.
 fn keep_if_said(
     workspace: &std::path::Path,
     said: &str,
     notes_before: usize,
-    chat: u64,
-    outbox: &Sender<UiEvent>,
+    (chat, outbox): (u64, &Sender<UiEvent>),
+    model: (Option<cli::Agent>, String),
 ) {
-    if let Some(note) = crate::memory::keep_if_said(workspace, said, notes_before) {
-        let _ = outbox.send(UiEvent::Remembered {
-            chat,
-            note: note.text,
-        });
-    }
+    let workspace = workspace.to_path_buf();
+    let said = said.to_string();
+    let outbox = outbox.clone();
+    std::thread::spawn(move || {
+        let ask = |prompt: &str| match model.0 {
+            Some(agent) => cli::ask_once(agent, &cli::smallest_model(agent, &model.1), prompt),
+            None => crate::ollama::ask_json(
+                &model.1,
+                "Answer only with JSON.",
+                prompt,
+                std::time::Duration::from_secs(90),
+            )
+            .map(|v| v.to_string()),
+        };
+        for note in crate::memory::after_turn(&workspace, &said, notes_before, Some(&ask)) {
+            let _ = outbox.send(UiEvent::Remembered {
+                chat,
+                note: note.text,
+            });
+        }
+    });
 }
 
 /// The name a model's session is saved under in a chat.

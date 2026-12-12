@@ -16,6 +16,7 @@ mod markdown;
 mod memory;
 #[cfg(test)]
 mod memory_eval;
+mod memory_view;
 mod notify;
 mod ollama;
 mod orb;
