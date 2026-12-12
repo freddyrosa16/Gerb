@@ -1029,9 +1029,12 @@ fn gerb_call(
     host: &mut dyn Host,
     cancel: &AtomicBool,
 ) -> (String, bool) {
-    let signature = format!("{name} {input}");
+    let signature = format!("{}|{name} {input}", turn.changes);
     let repeats = turn.calls.iter().filter(|c| **c == signature).count();
     turn.calls.push(signature);
+    if tools::needs_approval(name) {
+        turn.changes += 1;
+    }
     if repeats >= 2 {
         return (
             "You already made this exact call twice this turn and got the same answer. \
@@ -1813,6 +1816,9 @@ struct Turn {
     /// Gerb's own tool calls this turn, as name and input, to catch an
     /// agent repeating itself.
     calls: Vec<String>,
+    /// How many changes (edits, writes, commands) have run, so reading a
+    /// file again after changing it doesn't count as repeating oneself.
+    changes: usize,
     /// Text being streamed right now, not yet in `blocks`.
     writing: String,
     /// Codex's command ids, waiting for their output.
@@ -2329,6 +2335,17 @@ mod tests {
         assert!(!call(&mut turn).1);
         let (said, failed) = call(&mut turn);
         assert!(failed && said.contains("twice"));
+        // Reading again after a change is checking the change, not
+        // repeating oneself.
+        let edit = json!({"path": "a.txt", "old": "hello", "new": "hi"});
+        let (_, failed) = gerb_call(
+            &mut turn,
+            (&dir, "edit_file", &edit),
+            &mut Yes,
+            &AtomicBool::new(false),
+        );
+        assert!(!failed);
+        assert!(!call(&mut turn).1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

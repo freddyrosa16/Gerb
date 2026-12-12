@@ -602,6 +602,16 @@ pub fn spawn(mut workspace: PathBuf, saved: Vec<Saved>, file: Option<PathBuf>) -
                     let _ = outbox.send(UiEvent::Rewound { chat, result });
                 }
                 Command::Forget(chat) => {
+                    // A background task's copy and branch go with its chat,
+                    // and so does the record memory checks quotes against.
+                    if let Some(folder) = chats.get(&chat).and_then(|c| c.folder.clone()) {
+                        if crate::tasks::is_task(&folder) {
+                            let _ = crate::tasks::discard(&folder);
+                        }
+                    }
+                    if let Some(said) = crate::memory::said_file(chat) {
+                        let _ = std::fs::remove_file(said);
+                    }
                     chats.remove(&chat);
                     order.retain(|&id| id != chat);
                     write(&order, &chats);
@@ -836,7 +846,12 @@ fn plan_turn(
     // Used up: the fresh agent was given the chat up to it.
     fork.at = None;
     // What the person said, for the memory server to check a note's quote.
-    crate::memory::note_said(chat, kept);
+    // A debate's later turns are Gerb's own words to a model, not the
+    // person's, so memory never learns from them.
+    let persons = crate::discuss::parse(kept).is_none();
+    if persons {
+        crate::memory::note_said(chat, kept);
+    }
     let notes_before = crate::memory::count();
     let asked_at = saved.messages.len();
     let result = cli::run_turn(
@@ -855,7 +870,7 @@ fn plan_turn(
     if let Some(stored) = saved.messages.get_mut(asked_at) {
         *stored = Message::user_text(kept);
     }
-    if result.is_ok() {
+    if result.is_ok() && persons {
         keep_if_said(
             workspace,
             kept,
