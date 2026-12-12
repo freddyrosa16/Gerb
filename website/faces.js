@@ -97,7 +97,7 @@ function tick(now) {
   frame = pieces.some(p => !p.body.isSleeping && !p.body.isStatic) ? requestAnimationFrame(tick) : null;
 }
 
-function resetPile() {
+function resetPile(enter = false) {
   cancelAnimationFrame(frame);
   frame = null;
   pile.replaceChildren();
@@ -105,8 +105,11 @@ function resetPile() {
 
   engine = Engine.create({ enableSleeping: true });
   const w = pile.clientWidth, h = pile.clientHeight;
-  size = Math.min(64, Math.max(38, w / 21), h * .085);
-  count = Math.ceil(w / size * 1.95);
+  const phone = w <= 600;
+  size = Math.min(66, Math.max(41, w / 20), h * .085);
+  const clearance = h - document.querySelector('.actions').getBoundingClientRect().bottom + pile.getBoundingClientRect().top;
+  const rows = Math.max(1.35, Math.min(phone ? 4.8 : 1.95, clearance / size - 1.05));
+  count = Math.ceil(w / size * rows);
   const wall = (x, y, width, height) => Bodies.rectangle(x, y, width, height, { isStatic: true });
   Composite.add(engine.world, [
     wall(w / 2, h + 50 + size * .35, w + 200, 100),
@@ -118,16 +121,19 @@ function resetPile() {
     const rowLength = Math.min(columns, count - (i - i % columns));
     const x = (i % columns + .36 + Math.random() * .28) * w / rowLength;
     const y = h - size * (.6 + Math.floor(i / columns) * 1.3 + Math.random() * .4);
-    addFace((i * 7 + Math.floor(i / columns) * 3) % faces.length, x, y);
+    const start = enter && !motion.matches ? y - size * (.8 + Math.random() * 2) : y;
+    addFace((i * 7 + Math.floor(i / columns) * 3) % faces.length, x, start);
   }
   // Let the first few collisions resolve before the page appears.
-  for (let i = 0; i < (motion.matches ? 150 : 12); i++) Engine.update(engine, 1000 / 60);
+  const steps = motion.matches ? 150 : enter ? 0 : 12;
+  for (let i = 0; i < steps; i++) Engine.update(engine, 1000 / 60);
   draw();
   wake();
 }
 
 toss.onclick = () => {
   const box = toss.getBoundingClientRect();
+  toss.classList.add('tossed');
   if (pieces.length >= count + 8) {
     const first = pieces.shift();
     first.button.remove();
@@ -144,11 +150,16 @@ function rotateFace() {
   index = (index + 1) % faces.length;
   const image = toss.querySelector('.icon');
   setFace(image, index);
+  const name = faces[index];
+  toss.setAttribute('aria-label', 'Toss ' + name);
+  toss.querySelector('b').textContent = name.charAt(0).toUpperCase() + name.slice(1);
   if (!motion.matches) image.animate([{ transform: 'scale(.45) rotate(-16deg)' }, { transform: 'scale(1.12)' }, { transform: 'none' }], 360);
 }
 setInterval(() => {
   if (!motion.matches && !document.hidden && !toss.matches(':hover,:focus-visible')) rotateFace();
 }, 2400);
 
-resetPile();
-window.addEventListener('resize', resetPile);
+toss.onpointerleave = () => toss.classList.remove('tossed');
+toss.onblur = toss.onpointerleave;
+resetPile(true);
+window.addEventListener('resize', () => resetPile());

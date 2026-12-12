@@ -48,7 +48,6 @@ for (const surface of [preview, zoom]) {
   };
 }
 document.addEventListener('keydown', e => {
-  if (!e.ctrlKey && !e.altKey && !e.metaKey && !document.querySelector('dialog[open]') && e.key.toLowerCase() === 'd') theme.click();
   if (!gallery.open || setup.open || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'ArrowLeft') move(-1);
   if (e.key === 'ArrowRight') move(1);
@@ -64,8 +63,3 @@ for (const dialog of [gallery, setup]) {
     if (event.target === dialog) dialog.close();
   });
 }
-const theme = document.querySelector('#theme');
-theme.onclick = () => {
-  const light = document.querySelector('#home').classList.toggle('light');
-  theme.setAttribute('aria-label', light ? 'Switch to dark mode' : 'Switch to light mode');
-};
