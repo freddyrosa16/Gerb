@@ -578,7 +578,8 @@ pub fn spawn(mut workspace: PathBuf, saved: Vec<Saved>, file: Option<PathBuf>) -
                     };
                     if result.is_ok() {
                         history.head = Some(to);
-                        // Claude forgets the turns after it; others can't.
+                        // The next turn's agent starts from the chat as it
+                        // stood after this turn, and forgets the rest.
                         history.fork_at = point.message.clone();
                         write(&order, &chats);
                     }
@@ -799,7 +800,16 @@ fn plan_turn(
         session = None;
         seen = 0;
     }
-    let missed = &saved.messages[seen.min(saved.messages.len())..];
+    // After a rewind, the chat as it stood after that turn: the turns
+    // undone stay on screen, faded, but the agent isn't told about them.
+    let upto = fork
+        .at
+        .as_deref()
+        .and_then(|at| at.strip_prefix("upto:"))
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(saved.messages.len())
+        .min(saved.messages.len());
+    let missed = &saved.messages[seen.min(upto)..upto];
     let turns = crate::handoff::turns(missed);
     let prompt = if turns == 0 {
         asked.to_string()
@@ -809,10 +819,8 @@ fn plan_turn(
         }
         crate::handoff::brief(missed, asked)
     };
-    // A fork point belongs to Claude's own session.
-    if which != cli::Agent::Claude || turns > 0 {
-        fork.at = None;
-    }
+    // Used up: the fresh agent was given the chat up to it.
+    fork.at = None;
     // What the person said, for the memory server to check a note's quote.
     crate::memory::note_said(chat, kept);
     let notes_before = crate::memory::count();
@@ -923,7 +931,11 @@ fn end_checkpoint(
         _ => 0,
     };
     point.at = unix_now().saturating_sub(started);
-    point.message = message;
+    // Where the chat stood after this turn, for a rewind to start a fresh
+    // agent from. (Agents save no sessions to fork, so this replaces their
+    // message id.)
+    let _ = message;
+    point.message = Some(format!("upto:{}", saved.messages.len()));
     point.status = match result {
         Ok(()) => Status::Done,
         Err(problem) if problem.starts_with("Stopped") => Status::Stopped,

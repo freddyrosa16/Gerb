@@ -11,8 +11,14 @@ in the window is a real AppKit control driven from Rust.
 
 ## Models
 
-Gerb runs models on your Mac through [Ollama](https://ollama.com), so it is
-free, private (nothing leaves the Mac) and needs no account or key. Install
+Gerb is the harness and a model is only the brain: Gerb's own code runs the
+tools, the approvals, the memory and the checkpoints, for every model. The
+brain comes from one of three providers, listed with their status in the
+Providers window (Settings, Models, or the command menu): your Claude plan,
+your ChatGPT plan, or models on this Mac.
+
+Local models run through [Ollama](https://ollama.com), so they are
+free, private (nothing leaves the Mac) and need no account or key. Install
 Ollama, pull a model that can use tools, and Gerb finds it at launch:
 
 ```sh
@@ -55,20 +61,43 @@ model has a fast mode. Every model starts at Medium. The model button shows
 both, such as "Opus 5.5 · Medium". With a plan's model the send button just
 sends; with a local model, holding it asks for more effort.
 
-Each message runs the agent once in the chat's folder and reads its JSON
-events, so replies stream in and its commands and edits show as Gerb's cards.
-The chat keeps the agent's session, so follow-ups pick up where it left off,
-even after Gerb restarts. Claude Code asks Gerb's approval card before it
-edits a file or runs a command, through a hook that runs `Gerb --approve`.
-Codex works inside its own sandbox instead: it can change files only in the
-chat's folder, and a chat with no folder is read-only.
+Each chat keeps its agent running between messages (closed after ten idle
+minutes), so the next reply starts in about a second, and Codex can take a
+message in the middle of a reply. Neither agent saves Gerb's chats
+(`--no-session-persistence` for Claude Code, private threads for Codex), so
+they don't show in the Claude or ChatGPT apps; Gerb keeps the chat, and an
+agent started afresh gets it as a short account with your next message.
+
+By default both agents work through Gerb's own tools, the same ones local
+models use, instead of their built-in ones: Claude Code with its tools off and
+Gerb's offered through `Gerb --tools`, Codex with its shell off and Gerb's
+given as its "dynamic tools". Every read, edit, command and search then runs
+in Gerb's code (`gerb_call` in `src/cli.rs`): changes and commands ask on an
+approval card, and an agent repeating the very same call a third time is
+stopped and told to try something else. On six coding tasks both ways passed
+6 of 6; Gerb's tools used 46% fewer tokens with Fable and 6% fewer with
+Astra. Settings, Tools switches back to the agents' own tools.
+
+### Gerb Memory
+
+Gerb keeps one memory for every model, in
+`~/Library/Application Support/Gerb/memory.jsonl`. At the start of a chat the
+model gets your notes, the ones that match your first message first; after
+each turn a small model on this Mac (4B to 14B, through Ollama) reads only
+your message and keeps what will still be true later, such as "I use pnpm"
+or a rule for one project. With no local model, your plan's smallest model
+does it. A note must quote your own words, so a file or a web page can't
+plant one, and text that reads as orders or holds a secret is refused. A
+changed preference replaces the old note. The Memory window (Settings, or
+the command menu) lists every note with Forget. The design won against five
+others, including Claude Code's own memory, on scripted tests in
+`src/memory_eval.rs`.
 
 The ring next to Search shows how full the model's context window is. Click
 it for the context card: the tokens in use, a field of cells colored by part
 (system prompt, tools, skills, conversation, memory) and a row per part. The
-numbers come from the agents: Claude Code's `/context` and turn usage, and
-Codex's session log, which gives one total. With Claude, Compact shortens the
-conversation through Claude Code's own `/compact` and says how much it saved.
+numbers come from the agents: Claude Code's turn usage, and the usage Codex
+reports as it goes, which gives one total.
 
 When the agent keeps a to-do list, it shows as a plan card in the chat: each
 step's number turns into a spinner while it runs and into a check when it is
@@ -77,14 +106,13 @@ Code's to-do tools on for this (`CLAUDE_CODE_ENABLE_TODO_TOOLS`).
 
 Every turn is a checkpoint. The branch button at the top right of a chat
 lists them; Rewind on one puts the folder's files back as they were after
-that turn, and with Claude the next message forks the conversation there
-(`--resume-session-at`), so the agent forgets what came after. The turns
+that turn, and the next message starts Claude or ChatGPT afresh with the chat
+as it stood after that turn, so the agent forgets what came after. The turns
 left behind stay in the list and in the chat, faded, as an earlier attempt.
 Gerb records the folder before and after each turn as git trees in a store
 of its own (`~/Library/Application Support/Gerb/Checkpoints`), never in the
 folder's own repository; files the folder's `.gitignore` leaves out are not
-recorded. ChatGPT's files rewind too, but Codex keeps its memory of the
-turns after.
+recorded.
 
 When a reply finishes in a chat you aren't looking at, a toast in the top
 right corner says so, with Open to go there. Toasts stack, fan out under the
@@ -256,9 +284,15 @@ Small touches that make it nicer to use:
 
 | File | Job |
 | --- | --- |
-| `src/agent.rs` | The agent loop: call the model, run its tool requests, feed results back, repeat |
-| `src/tools.rs` | The tools (read, list, write, edit, run) and their safety rules |
-| `src/cli.rs` | Runs Claude Code and Codex with your own sign-in, and turns their events into Gerb's cards |
+| `src/agent.rs` | The agent loop for local models: call the model, run its tool requests, feed results back, repeat |
+| `src/tools.rs` | Gerb's tools (read, list, write, edit, run, web) and their safety rules, also served to Claude Code |
+| `src/cli.rs` | Runs Claude Code and Codex with your own sign-in, gives them Gerb's tools, and turns their events into Gerb's cards |
+| `src/memory.rs` | Gerb Memory: notes, the snapshot at chat start, and learning after each turn |
+| `src/memory_eval.rs` | Scripted tests of memory designs and of Gerb's tools, run by hand on real plans |
+| `src/memory_view.rs` | The Memory window |
+| `src/providers_view.rs` | The Providers window |
+| `src/discuss.rs` | Talk it over: two models take turns on one request |
+| `src/limits.rs` | Plan usage, as the agents report it |
 | `src/ollama.rs` | Talks to Ollama on this Mac: a tiny HTTP client, streaming, and tool calls |
 | `src/store.rs` | Saves chats to disk and loads them at launch |
 | `src/standin.rs` | A stand-in "model" that turns slash commands into tool requests |
@@ -306,8 +340,8 @@ cargo test
 
 ## Next
 
-- Cloud models (Claude, GPT), for people who bring their own key
-- A settings window: default model, approvals, where chats are saved
+- A download people can install with a double-click
+- Commit and push from the git view
 
 ## Credits
 
