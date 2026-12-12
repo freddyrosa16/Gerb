@@ -163,6 +163,11 @@ struct Ivars {
     /// popover and the place its diff goes.
     git: RefCell<Option<crate::git::Changes>>,
     git_diff: RefCell<Option<Retained<NSStackView>>>,
+    /// The git view's commit message field, its status line, and the
+    /// popover, while it is open; and a message being written or a push
+    /// running, off the main thread.
+    git_controls: RefCell<Option<GitControls>>,
+    git_job: RefCell<Option<std::sync::mpsc::Receiver<GitJob>>>,
     /// Where Up and Down are in the sent messages (None: the person's own
     /// words), and those words, kept while they look back.
     history_at: Cell<Option<usize>>,
@@ -594,6 +599,7 @@ define_class!(
             self.tick_prompt();
             self.tick_check();
             self.tick_providers();
+            self.tick_git();
             self.tick_favicons();
             self.ivars().pictures.borrow_mut().retain(|picture| !picture.arrived());
             if let Some(chat) = self.views().toaster.tick() {
@@ -724,6 +730,34 @@ define_class!(
             body.addArrangedSubview(&files);
             body.addArrangedSubview(&diff);
             stack.addArrangedSubview(&body);
+            // Commit and push, run only when clicked, with the person's own
+            // git name and sign-in.
+            let message = NSTextField::new(mtm);
+            message.setPlaceholderString(Some(ns_string!("Commit message")));
+            message.widthAnchor().constraintEqualToConstant(420.0).setActive(true);
+            let write = push_button(mtm, "Write it", self, sel!(gitWriteMessage:));
+            write.setToolTip(Some(ns_string!(
+                "A model on this Mac, or your plan's smallest one, writes the message from the changes"
+            )));
+            let commit = push_button(mtm, "Commit all", self, sel!(gitCommit:));
+            commit.setEnabled(!changes.files.is_empty());
+            let push = push_button(mtm, "Push", self, sel!(gitPush:));
+            let ahead = crate::git::ahead(&folder);
+            push.setEnabled(ahead != Some(0));
+            push.setToolTip(Some(&NSString::from_str(&match ahead {
+                Some(0) => "Nothing to push".to_string(),
+                Some(1) => "1 commit to push".to_string(),
+                Some(n) => format!("{n} commits to push"),
+                None => "Push this branch, setting where it goes".to_string(),
+            })));
+            let actions = NSStackView::new(mtm);
+            actions.setSpacing(8.0);
+            for view in [&*message as &NSView, &write, &commit, &push] {
+                actions.addArrangedSubview(view);
+            }
+            stack.addArrangedSubview(&actions);
+            let status = text(mtm, "", &NSFont::systemFontOfSize(11.0), &NSColor::secondaryLabelColor());
+            stack.addArrangedSubview(&status);
             *self.ivars().git_diff.borrow_mut() = Some(diff);
             *self.ivars().git.borrow_mut() = Some(changes);
             let controller = NSViewController::new(mtm);
@@ -732,10 +766,73 @@ define_class!(
             popover.setContentViewController(Some(&controller));
             popover.setBehavior(NSPopoverBehavior::Transient);
             popover.showRelativeToRect_ofView_preferredEdge(sender.bounds(), sender, NSRectEdge::MaxY);
+            *self.ivars().git_controls.borrow_mut() = Some(GitControls {
+                message,
+                status,
+                popover,
+            });
             // The first file's changes show right away.
             if self.ivars().git.borrow().as_ref().is_some_and(|c| !c.files.is_empty()) {
                 self.show_git_file(0);
             }
+        }
+
+        /// A model writes the commit message from the changes: a model on
+        /// this Mac when there is one, else the plan's smallest model.
+        #[unsafe(method(gitWriteMessage:))]
+        fn git_write_message(&self, sender: &NSButton) {
+            if self.ivars().git_job.borrow().is_some() {
+                return;
+            }
+            sender.setEnabled(false);
+            self.git_status("Writing a message…");
+            let folder = self.ivars().workspace.borrow().clone().unwrap_or_default();
+            let plan = self.views().picker.chosen().and_then(|m| {
+                crate::cli::plan_model(&m).map(|(agent, name)| (agent, name.to_string()))
+            });
+            let (tell, heard) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tell.send(GitJob::Message(write_commit_message(&folder, plan)));
+            });
+            *self.ivars().git_job.borrow_mut() = Some(heard);
+        }
+
+        #[unsafe(method(gitCommit:))]
+        fn git_commit(&self, sender: &NSButton) {
+            let folder = self.ivars().workspace.borrow().clone().unwrap_or_default();
+            let message = self
+                .ivars()
+                .git_controls
+                .borrow()
+                .as_ref()
+                .map(|c| c.message.stringValue().to_string())
+                .unwrap_or_default();
+            match crate::git::commit_all(&folder, &message) {
+                Ok(head) => {
+                    sender.setEnabled(false);
+                    if let Some(controls) = self.ivars().git_controls.borrow_mut().take() {
+                        controls.popover.close();
+                    }
+                    self.toast(&format!("Committed {head}"));
+                    self.refresh_git();
+                }
+                Err(problem) => self.git_status(&format!("Couldn't commit: {problem}")),
+            }
+        }
+
+        #[unsafe(method(gitPush:))]
+        fn git_push(&self, sender: &NSButton) {
+            if self.ivars().git_job.borrow().is_some() {
+                return;
+            }
+            sender.setEnabled(false);
+            self.git_status("Pushing…");
+            let folder = self.ivars().workspace.borrow().clone().unwrap_or_default();
+            let (tell, heard) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tell.send(GitJob::Pushed(crate::git::push(&folder)));
+            });
+            *self.ivars().git_job.borrow_mut() = Some(heard);
         }
 
         #[unsafe(method(gitFile:))]
@@ -1468,6 +1565,8 @@ impl Delegate {
             draft: RefCell::new(String::new()),
             git: RefCell::new(None),
             git_diff: RefCell::new(None),
+            git_controls: RefCell::new(None),
+            git_job: RefCell::new(None),
             always: RefCell::new(Vec::new()),
             workspace: RefCell::new(start_folder()),
             check: RefCell::new(None),
@@ -5205,6 +5304,46 @@ impl Delegate {
         *self.ivars().providers_check.borrow_mut() = Some(heard);
     }
 
+    /// The git view's status line, while it is open.
+    fn git_status(&self, words: &str) {
+        if let Some(controls) = self.ivars().git_controls.borrow().as_ref() {
+            controls.status.setStringValue(&NSString::from_str(words));
+        }
+    }
+
+    fn tick_git(&self) {
+        let done = match &*self.ivars().git_job.borrow() {
+            Some(heard) => match heard.try_recv() {
+                Ok(done) => Some(done),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => None,
+            },
+            None => return,
+        };
+        self.ivars().git_job.take();
+        match done {
+            Some(GitJob::Message(Some(words))) => {
+                if let Some(controls) = self.ivars().git_controls.borrow().as_ref() {
+                    controls.message.setStringValue(&NSString::from_str(&words));
+                }
+                self.git_status("Read it over, change it if you like, then Commit all.");
+            }
+            Some(GitJob::Message(None)) | None => {
+                self.git_status("No model could write it; write the message yourself.");
+            }
+            Some(GitJob::Pushed(Ok(words))) => {
+                if let Some(controls) = self.ivars().git_controls.borrow_mut().take() {
+                    controls.popover.close();
+                }
+                self.toast(&words);
+                self.refresh_git();
+            }
+            Some(GitJob::Pushed(Err(problem))) => {
+                self.git_status(&format!("Couldn't push: {problem}"));
+            }
+        }
+    }
+
     fn tick_providers(&self) {
         let done = match &*self.ivars().providers_check.borrow() {
             Some(heard) => match heard.try_recv() {
@@ -6038,4 +6177,76 @@ fn load_limits() -> HashMap<&'static str, crate::limits::PlanLimit> {
         }
     }
     limits
+}
+
+/// The git view's controls while it is open.
+struct GitControls {
+    message: Retained<NSTextField>,
+    status: Retained<NSTextField>,
+    popover: Retained<NSPopover>,
+}
+
+/// Git work done off the main thread.
+enum GitJob {
+    Message(Option<String>),
+    Pushed(Result<String, String>),
+}
+
+/// A commit message for the folder's changes, written by a model on this
+/// Mac when there is one (free), else by the picked plan's smallest model.
+fn write_commit_message(
+    folder: &std::path::Path,
+    plan: Option<(crate::cli::Agent, String)>,
+) -> Option<String> {
+    let changes = crate::git::summary_for_message(folder);
+    let ask = format!(
+        "Write a git commit message for these changes: one short line in the imperative, \
+         under 72 characters, saying what changed and why if it's clear. No prefix such as \
+         feat:, no quotes, no period at the end. Answer only with JSON: \
+         {{\"message\": \"...\"}}\n\n{changes}"
+    );
+    let from_json = |text: &str| -> Option<String> {
+        let json = &text[text.find('{')?..=text.rfind('}')?];
+        let value: serde_json::Value = serde_json::from_str(json).ok()?;
+        let line = value["message"]
+            .as_str()?
+            .lines()
+            .next()?
+            .trim()
+            .to_string();
+        (!line.is_empty()).then_some(line)
+    };
+    if let Some(model) = crate::memory::local_model() {
+        let answer = crate::ollama::ask_json(
+            &model,
+            "You write git commit messages.",
+            &ask,
+            std::time::Duration::from_secs(60),
+        );
+        if let Some(line) = answer.and_then(|v| from_json(&v.to_string())) {
+            return Some(line);
+        }
+    }
+    let (agent, name) = plan?;
+    let small = crate::cli::smallest_model(agent, &name);
+    from_json(&crate::cli::ask_once(agent, &small, &ask)?)
+}
+
+/// A plain push button that sends `action` to `target`.
+fn push_button(
+    mtm: MainThreadMarker,
+    title: &str,
+    target: &AnyObject,
+    action: Sel,
+) -> Retained<NSButton> {
+    let button = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str(title),
+            Some(target),
+            Some(action),
+            mtm,
+        )
+    };
+    button.setBezelStyle(NSBezelStyle::Push);
+    button
 }

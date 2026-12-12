@@ -737,7 +737,7 @@ fn learn(path: &Path, folder: &Path, said: &str, ask: Ask) -> Option<Vec<Note>> 
 
 /// The local model that learns: `GERB_MEMORY_LOCAL`, else the biggest one
 /// installed from 4B to 14B: smaller ones save junk, bigger ones are slow.
-fn local_model() -> Option<String> {
+pub fn local_model() -> Option<String> {
     // "none" tests the Mac without one.
     if let Ok(model) = std::env::var("GERB_MEMORY_LOCAL") {
         return (model != "none").then_some(model);

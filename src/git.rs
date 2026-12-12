@@ -1,6 +1,7 @@
 //! The git view's facts: the branch a folder is on, the files that differ
-//! from its last commit, and each file's diff. Read-only: Gerb runs git to
-//! look, never to change anything.
+//! from its last commit, and each file's diff; and its two actions, which
+//! run only when the person clicks them: commit everything, and push.
+//! Gerb runs the person's own git, with their own name and sign-in.
 
 use std::path::Path;
 use std::process::Command;
@@ -33,6 +34,78 @@ fn git(folder: &Path, args: &[&str]) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Commits every change in the folder with `message`, as the person's git
+/// is set up to sign it. Gives git's one-line summary.
+pub fn commit_all(folder: &Path, message: &str) -> Result<String, String> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err("Write a commit message first.".into());
+    }
+    run(folder, &["add", "--all"])?;
+    let out = run(folder, &["commit", "--quiet", "-m", message])?;
+    let head = git(folder, &["log", "-1", "--format=%h %s"]).unwrap_or(out);
+    Ok(head.trim().to_string())
+}
+
+/// Pushes the branch to where it pushes, with the person's own sign-in.
+/// It never asks for a password in a terminal; a push that needs one
+/// fails with git's words, and the person signs in their usual way.
+pub fn push(folder: &Path) -> Result<String, String> {
+    let has_upstream = git(folder, &["rev-parse", "--abbrev-ref", "@{upstream}"]).is_some();
+    let branch = git(folder, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .map(|b| b.trim().to_string())
+        .ok_or("This folder isn't on a branch.")?;
+    let args: Vec<&str> = if has_upstream {
+        vec!["push", "--quiet"]
+    } else {
+        vec!["push", "--quiet", "--set-upstream", "origin", &branch]
+    };
+    run(folder, &args)?;
+    Ok(format!("Pushed {branch}"))
+}
+
+/// How many commits the branch has that its remote doesn't, if it has one.
+pub fn ahead(folder: &Path) -> Option<usize> {
+    git(folder, &["rev-list", "--count", "@{upstream}..HEAD"])?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// The changes as text for a model to sum up in a commit message: the list
+/// of files, then the diff, cut to stay small.
+pub fn summary_for_message(folder: &Path) -> String {
+    let stat = git(folder, &["diff", "HEAD", "--stat"]).unwrap_or_default();
+    let new = git(folder, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default();
+    let diff = git(folder, &["diff", "HEAD"]).unwrap_or_default();
+    let diff: String = diff.chars().take(8_000).collect();
+    format!("{stat}\nNew files:\n{new}\n{diff}")
+}
+
+/// Runs git, giving its first line of complaint when it fails.
+fn run(folder: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("/usr/bin/git")
+        .arg("-C")
+        .arg(folder)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let said =
+        String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
+    let said = said
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("hint:"))
+        .unwrap_or("git didn't say why")
+        .to_string();
+    Err(said)
 }
 
 /// What differs from the last commit, or None outside a git repository.
@@ -159,6 +232,46 @@ mod tests {
                 DiffLine::In("new".into()),
             ]
         );
+    }
+
+    #[test]
+    fn commit_and_push_reach_the_remote() {
+        let root = std::env::temp_dir().join(format!("gerb-push-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (remote, work) = (root.join("remote.git"), root.join("work"));
+        std::fs::create_dir_all(&work).unwrap();
+        let git_in = |dir: &Path, args: &[&str]| {
+            assert!(Command::new("/usr/bin/git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success());
+        };
+        git_in(&root, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        git_in(&work, &["init", "-q", "-b", "main"]);
+        git_in(&work, &["config", "user.name", "t"]);
+        git_in(&work, &["config", "user.email", "t@t"]);
+        git_in(
+            &work,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        std::fs::write(work.join("a.txt"), "one\n").unwrap();
+        assert!(commit_all(&work, "  ").is_err());
+        let done = commit_all(&work, "Add a").unwrap();
+        assert!(done.ends_with("Add a"));
+        assert_eq!(changes(&work).unwrap().files.len(), 0);
+        // No remote branch yet: the first push sets it up.
+        assert_eq!(push(&work).unwrap(), "Pushed main");
+        assert_eq!(ahead(&work), Some(0));
+        std::fs::write(work.join("a.txt"), "two\n").unwrap();
+        commit_all(&work, "Change a").unwrap();
+        assert_eq!(ahead(&work), Some(1));
+        push(&work).unwrap();
+        assert_eq!(ahead(&work), Some(0));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
