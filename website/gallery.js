@@ -1,10 +1,5 @@
 const setup = document.querySelector('#setup');
-document.querySelector('#install').onclick = () => setup.showModal();
-const theme = document.querySelector('#theme');
-theme.onclick = () => {
-  const light = document.documentElement.classList.toggle('light');
-  theme.setAttribute('aria-label', light ? 'Switch to dark mode' : 'Switch to light mode');
-};
+document.querySelectorAll('[data-install]').forEach(button => { button.onclick = () => setup.showModal(); });
 
 const preview = document.querySelector('#preview');
 const slides = preview.querySelectorAll('img');
@@ -12,7 +7,7 @@ const labels = ['Review edits', 'Read replies', 'Approve changes', 'Start a chat
 const zoom = document.querySelector('#zoom');
 const enlarged = zoom.querySelector('img');
 const caption = document.querySelector('output');
-const [previous, next] = document.querySelectorAll('.controls button');
+const [previous, next] = document.querySelectorAll('figcaption button');
 let current = 0;
 
 function updateZoom() {
@@ -23,7 +18,8 @@ function move(step) {
   slides[current].hidden = true;
   current = (current + step + slides.length) % slides.length;
   slides[current].hidden = false;
-  caption.textContent = (current + 1) + ' of ' + slides.length + '. ' + labels[current];
+  caption.querySelector('span').textContent = '0' + (current + 1) + ' / 04';
+  caption.lastChild.textContent = labels[current];
   if (zoom.open) updateZoom();
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
     const from = { opacity: .4, transform: 'translateX(' + step * 10 + 'px)' };
@@ -52,8 +48,24 @@ for (const surface of [preview, zoom]) {
   };
 }
 document.addEventListener('keydown', e => {
-  if (e.key.toLowerCase() === 'd' && !setup.open && !zoom.open && !e.metaKey && !e.ctrlKey && !e.altKey) theme.click();
-  if (setup.open || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!e.ctrlKey && !e.altKey && !e.metaKey && !document.querySelector('dialog[open]') && e.key.toLowerCase() === 'd') theme.click();
+  if (!gallery.open || setup.open || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'ArrowLeft') move(-1);
   if (e.key === 'ArrowRight') move(1);
 });
+
+const gallery = document.querySelector('#gallery');
+
+for (const button of document.querySelectorAll('[data-preview]')) {
+  button.onclick = () => gallery.showModal();
+}
+for (const dialog of [gallery, setup]) {
+  dialog.addEventListener('click', event => {
+    if (event.target === dialog) dialog.close();
+  });
+}
+const theme = document.querySelector('#theme');
+theme.onclick = () => {
+  const light = document.querySelector('#home').classList.toggle('light');
+  theme.setAttribute('aria-label', light ? 'Switch to dark mode' : 'Switch to light mode');
+};
