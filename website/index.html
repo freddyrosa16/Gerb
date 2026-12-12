@@ -7,100 +7,53 @@
   <meta name="description" content="See Gerb in action and download it for Apple silicon Macs. Work on your files with Claude, ChatGPT, or local models.">
   <link rel="icon" href="gerb.png">
   <link rel="stylesheet" href="style.css">
-  <script src="matter.min.js" defer></script>
-  <script src="faces.js" defer></script>
   <script src="gallery.js" defer></script>
-  <script src="views.js" defer></script>
+  <script src="gerbil.js" defer></script>
 </head>
 <body>
-  <main id="home">
-    <header>
-      <a href="#home" class="logo"><img src="faces/doodles-winking.svg" alt="">Gerb</a>
-      <nav>
-        <a href="#about">About</a>
-        <button data-slide="0">Screenshots</button>
-        <button data-install>Install</button>
-      </nav>
-      <div class="tools">
-        <a class="github" href="https://github.com/freddyrosa16/Gerb"><img src="github.svg" alt="">GitHub</a>
-        <button id="theme" aria-label="Switch to light mode" title="Toggle theme (D)">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14A9.2 9.2 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z"/></svg>
-        </button>
-      </div>
-    </header>
-    <div class="hero">
-      <button class="version" data-install>Made for <img src="apple.svg" alt=""> <b>macOS</b> ↗</button>
-      <h1>A little more human.<br>One <button id="toss" aria-label="Toss an avatar"><img src="faces/doodles-winking.svg" alt=""></button> at a time.</h1>
-      <p>A native Mac agent for Claude, ChatGPT, and local models.</p>
-      <div class="actions">
-        <img class="walker" src="faces/pixels-beret.svg" alt="">
-        <button data-slide="0"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h4v4H2zM10 2h4v4h-4zM2 10h4v4H2zM10 10h4v4h-4z"/></svg>Preview</button>
-        <a href="Gerb-0.1.0-arm64.zip" download>Download for Mac
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v11m-5-5 5 5 5-5M3 14v3h14v-3"/></svg>
-        </a>
-      </div>
-    </div>
-    <div id="pile" aria-label="Draggable avatars"></div>
-  </main>
-  <main id="about" hidden>
-    <h1><a href="#home">Gerb</a></h1>
-    <p>Gerb is a native AI agent for Mac. Open a folder and choose
-      <button class="model" aria-expanded="false" aria-describedby="claude"><img src="claude.svg" alt="">Claude,</button>
-      <button class="model" aria-expanded="false" aria-describedby="chatgpt"><img src="openai.svg" alt="">ChatGPT,</button>
-      or local models through
-      <button class="model" aria-expanded="false" aria-describedby="ollama"><img src="ollama.svg" alt="">Ollama.</button>
-      Ask Gerb to read a project, fix a bug, or run a command. You can review the changes before they reach your files. Gerb is built in Rust with AppKit, so the controls and keyboard shortcuts feel at home on your Mac. <br><a class="bored" href="#fun" aria-label="I’m bored">I’m bo<span aria-hidden="true"><i>o</i><i class="photo cherries"></i><i>o</i><i class="photo flower"></i><i>o</i></span>red →</a></p>
-    <div class="tip" id="claude" hidden>Sign in to Claude Code with your Claude plan.</div>
-    <div class="tip" id="chatgpt" hidden>Sign in to Codex with your ChatGPT plan.</div>
-    <div class="tip" id="ollama" hidden>Install Ollama and pull a model with tool support. Gerb finds it on your Mac.</div>
-    <section>
-      <h2>Get Gerb</h2>
-      <a class="row" href="Gerb-0.1.0-arm64.zip" download>Download for Mac <span>Apple silicon</span><small>v0.1.0</small></a>
-      <button class="row" data-install>Installation <span>Setup guide</span><small>macOS 14+</small></button>
-    </section>
-    <section>
-      <h2>Screenshots</h2>
-      <button class="row" data-slide="0">Review edits <span>See the diff</span><img src="edit.svg" alt=""></button>
-      <button class="row" data-slide="1">Chat <span>Read replies</span><img src="chat.svg" alt=""></button>
-      <button class="row" data-slide="2">Approvals <span>Review a request</span><img src="check.svg" alt=""></button>
-      <button class="row" data-slide="3">Home <span>Start a chat</span><img src="new.svg" alt=""></button>
-      <img id="peek" alt="" hidden>
-    </section>
-    <section>
-      <h2>Elsewhere</h2>
-      <div class="links">
-        <a href="#home">Home</a>
-        <a href="https://github.com/freddyrosa16/Gerb">GitHub</a>
-        <a href="https://github.com/freddyrosa16/Gerb#readme">Docs</a>
-        <a href="https://github.com/freddyrosa16/Gerb/issues">Issues</a>
-      </div>
-    </section>
-    <footer><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7"/><path d="M8 3v5l4 2"/></svg><time></time></footer>
-  </main>
-  <main id="fun" hidden>
-    <a href="#about" aria-label="Back to About">×</a>
-    <div>HeY! <i class="photo hand"></i> I’m GeRb, a NaTiVe <i class="photo mac"></i> AI aGeNt fOr MaC. <i class="photo shades"></i> I wOrK oN y<i class="photo screw">o</i>Ur FiLeS <i class="photo disk"></i> wItH ClAuDe, ChAtGPT &amp; lOcAL MoDeLs. <i class="photo flower"></i> GoT aN iDeA? <i class="photo bulb"></i> LeT’s tRy iT. <i class="photo camera"></i> YoU GeT tO ReViEw <i class="photo cherries"></i> eAcH eDiT. <a href="#home">GeRb ↗</a></div>
-  </main>
-  <dialog id="gallery" aria-label="Gerb screenshots">
-    <form method="dialog"><button aria-label="Close screenshots">×</button></form>
-    <figure aria-label="Gerb screenshots">
+  <header>
+    <strong><img src="gerb.png" alt="">Gerb</strong>
+    <nav>
+      <button id="install">Installation</button>
+      <a href="https://github.com/freddyrosa16/Gerb" aria-label="Gerb on GitHub">
+        <img src="github.svg" alt="">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3M3 3h10v10"/></svg>
+      </a>
+      <button id="theme" aria-label="Switch to light mode" title="Toggle theme (D)">
+        <svg viewBox="0 0 28 28" aria-hidden="true">
+          <circle cx="14" cy="14" r="6"/>
+          <path d="M14 1v3m0 20v3M1 14h3m20 0h3M5 5l2 2m14 14 2 2M5 23l2-2M21 7l2-2"/>
+        </svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14A9.2 9.2 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z"/></svg>
+      </button>
+    </nav>
+  </header>
+  <main>
+    <h1>Your Mac’s <span>little<svg viewBox="0 0 140 24" aria-hidden="true"><path d="M4 12Q65 -2 116 6M20 20Q76 7 134 19"/></svg></span> helper.</h1>
+    <p>Gerb works on your files with Claude, ChatGPT, or local models.<br> You review every edit.</p>
+    <a class="download" href="Gerb-0.1.0-arm64.zip" download>
+      <span><img src="apple.svg" alt=""><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m-6-6 6 6 6-6M3 17v4h18v-4"/></svg></span>
+      Download for Mac
+    </a>
+    <small>v0.1.0 · macOS 14+ · Apple silicon</small>
+    <section aria-label="Gerb screenshots">
+      <button id="mascot" aria-label="Move the gerbil to the other corner" title="Drag me or click to hop">
+        <img src="gerbil.png" alt="" draggable="false">
+        <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M5 20 11 5M17 29l15-10M25 41h15"/></svg>
+      </button>
       <button id="preview" aria-label="Enlarge screenshot">
         <img src="agent.png" alt="Gerb proposes a Python fix and waits for approval.">
         <img hidden src="screenshot.png" alt="A chat reply with formatted text and a Rust code block.">
         <img hidden src="approval.png" alt="Reviewing a proposed change in Gerb.">
         <img hidden src="home.png" alt="The Gerb home screen.">
       </button>
-      <figcaption>
-        <output><span>01 / 04</span>Review edits</output>
-        <button aria-label="Previous screenshot">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12H2m7-7-7 7 7 7"/></svg>
-        </button>
-        <button aria-label="Next screenshot">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h20m-7-7 7 7-7 7"/></svg>
-        </button>
-      </figcaption>
-    </figure>
-  </dialog>
+      <div class="controls">
+        <button aria-label="Previous screenshot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+        <button aria-label="Next screenshot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+      </div>
+      <output class="sr-only">1 of 4. Review edits</output>
+    </section>
+  </main>
   <dialog id="zoom" aria-label="Enlarged screenshot"><img alt=""></dialog>
   <dialog id="setup" aria-labelledby="instructions">
     <h2 id="instructions">Install Gerb</h2>
