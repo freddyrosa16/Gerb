@@ -15,6 +15,7 @@ pub enum Action {
     OpenFolder,
     Settings,
     Memory,
+    Providers,
     Web,
     Compare,
     Attach,

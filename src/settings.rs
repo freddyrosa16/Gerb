@@ -120,14 +120,16 @@ impl Settings {
         let clear = button(mtm, "Move to Trash", target, sel!(clearAttachments:));
         let show = button(mtm, "Show in Finder", target, sel!(showData:));
         let memory = button(mtm, "Show Memory…", target, sel!(showMemory:));
+        let providers = button(mtm, "Show Providers…", target, sel!(showProviders:));
 
         let files = NSStackView::new(mtm);
         files.setSpacing(8.0);
         files.addArrangedSubview(&attachments);
         files.addArrangedSubview(&clear);
 
-        let rows: [(&str, Vec<&NSView>); 8] = [
+        let rows: [(&str, Vec<&NSView>); 9] = [
             ("Appearance:", vec![&look]),
+            ("Models:", vec![&providers]),
             ("Web search:", vec![&web]),
             ("Tools:", vec![&own]),
             ("Second opinion limit:", vec![&review]),

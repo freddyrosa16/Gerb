@@ -182,6 +182,11 @@ struct Ivars {
     /// The Settings window, made the first time it opens.
     settings: OnceCell<crate::settings::Settings>,
     memory_window: OnceCell<crate::memory_view::MemoryWindow>,
+    providers_window: OnceCell<crate::providers_view::ProvidersWindow>,
+    /// A provider check running off the main thread, and what the last one
+    /// found; `refresh` says to work out the picker's models again.
+    providers_check: RefCell<Option<crate::providers_view::Checking>>,
+    providers_found: RefCell<[crate::providers_view::Status; 3]>,
     /// Files added to the next message, as picked or dropped.
     attached: RefCell<Vec<PathBuf>>,
     /// Tools the person chose "Always allow" for, chat by chat.
@@ -588,6 +593,7 @@ define_class!(
             self.sync_effort();
             self.tick_prompt();
             self.tick_check();
+            self.tick_providers();
             self.tick_favicons();
             self.ivars().pictures.borrow_mut().retain(|picture| !picture.arrived());
             if let Some(chat) = self.views().toaster.tick() {
@@ -837,6 +843,51 @@ define_class!(
                 .settings
                 .get_or_init(|| crate::settings::Settings::new(self.mtm(), self));
             settings.show(WEB_SEARCH_ON.load(Ordering::Relaxed));
+        }
+
+        /// The Providers window: Claude, ChatGPT and local models, each
+        /// with its status and the one thing to do next.
+        #[unsafe(method(showProviders:))]
+        fn show_providers(&self, _sender: Option<&AnyObject>) {
+            let window = self
+                .ivars()
+                .providers_window
+                .get_or_init(|| crate::providers_view::ProvidersWindow::new(self.mtm(), self));
+            window.update(&self.ivars().providers_found.borrow());
+            window.show();
+            self.check_providers(None);
+        }
+
+        /// A provider's button: get it, sign in, or open Ollama.
+        #[unsafe(method(providerAction:))]
+        fn provider_action(&self, sender: &NSButton) {
+            use crate::providers_view::Status;
+            let row = sender.tag().max(0) as usize;
+            let status = self.ivars().providers_found.borrow()[row.min(2)].clone();
+            match (row, status) {
+                (_, Status::Missing) => {
+                    let url = crate::providers_view::ProvidersWindow::download(row);
+                    if let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) {
+                        NSWorkspace::sharedWorkspace().openURL(&url);
+                    }
+                }
+                (2, _) => {
+                    NSWorkspace::sharedWorkspace()
+                        .openURL(&NSURL::fileURLWithPath(ns_string!("/Applications/Ollama.app")));
+                    self.check_providers(None);
+                }
+                (0 | 1, _) => {
+                    let agent = if row == 0 {
+                        crate::cli::Agent::Claude
+                    } else {
+                        crate::cli::Agent::Codex
+                    };
+                    sender.setEnabled(false);
+                    self.toast("Sign in on the page that opened in your browser");
+                    self.check_providers(Some(agent));
+                }
+                _ => {}
+            }
         }
 
         /// The Memory window: every note, with Forget.
@@ -1402,6 +1453,11 @@ impl Delegate {
             attached: RefCell::new(Vec::new()),
             settings: OnceCell::new(),
             memory_window: OnceCell::new(),
+            providers_window: OnceCell::new(),
+            providers_check: RefCell::new(None),
+            providers_found: RefCell::new(std::array::from_fn(|_| {
+                crate::providers_view::Status::Checking
+            })),
             palette: RefCell::new(None),
             favicons: RefCell::new(Vec::new()),
             activity_bodies: RefCell::new(Vec::new()),
@@ -3679,6 +3735,7 @@ impl Delegate {
             item("Show checkpoints", "", Action::Checkpoints),
             item("Settings…", "⌘,", Action::Settings),
             item("Memory…", "", Action::Memory),
+            item("Providers…", "", Action::Providers),
         ];
         if !self.views().git.isHidden() {
             items.insert(3, item("Show git changes", "", Action::Git));
@@ -3844,6 +3901,7 @@ impl Delegate {
                 Action::OpenFolder => msg_send![self, openFolder: none],
                 Action::Settings => msg_send![self, showSettings: none],
                 Action::Memory => msg_send![self, showMemory: none],
+                Action::Providers => msg_send![self, showProviders: none],
                 Action::Web => msg_send![self, toggleWeb: none],
                 Action::Compare => msg_send![self, toggleCompare: none],
                 Action::Attach => msg_send![self, attachFiles: none],
@@ -5128,6 +5186,47 @@ impl Delegate {
                     .card
                     .redraw(self.mtm(), &search.sources, self, index, search.first_link);
             }
+        }
+    }
+
+    /// Works out every provider's status off the main thread, after first
+    /// running `sign_in`'s official sign-in when given.
+    fn check_providers(&self, sign_in: Option<crate::cli::Agent>) {
+        if self.ivars().providers_check.borrow().is_some() {
+            return;
+        }
+        let (tell, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Some(agent) = sign_in {
+                let _ = crate::cli::sign_in(agent);
+            }
+            let _ = tell.send((crate::providers_view::check(), sign_in.is_some()));
+        });
+        *self.ivars().providers_check.borrow_mut() = Some(heard);
+    }
+
+    fn tick_providers(&self) {
+        let done = match &*self.ivars().providers_check.borrow() {
+            Some(heard) => match heard.try_recv() {
+                Ok(done) => Some(Some(done)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(_) => Some(None),
+            },
+            None => None,
+        };
+        let Some(done) = done else {
+            return;
+        };
+        self.ivars().providers_check.take();
+        if let Some((found, signed)) = done {
+            if signed {
+                // New models for the picker after a sign-in.
+                crate::picker::refresh_entries();
+            }
+            if let Some(window) = self.ivars().providers_window.get() {
+                window.update(&found);
+            }
+            *self.ivars().providers_found.borrow_mut() = found;
         }
     }
 

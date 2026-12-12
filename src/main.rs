@@ -26,6 +26,7 @@ mod picker;
 mod picture;
 mod plan;
 mod prompt;
+mod providers_view;
 mod reply;
 mod rewind;
 mod search;
