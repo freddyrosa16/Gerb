@@ -100,19 +100,15 @@ a short account of them with your next message. When a turn fails, say
 because a plan's limit ran out, Gerb offers to continue with a model from
 another account.
 
-Compare, next to Search, sends your messages to two models at once. Each
-works in its own copy of the folder (in `~/Library/Application
-Support/Gerb/Compare`), so neither touches your files or the other's work.
-Their answers fill in side by side with what each changed; Keep this one
-puts that side's changes in the folder and its answer in the chat. Right-click
-Compare to pick the second model.
-
-Compare can also have the two talk it over (right-click, Talk it over).
-The model you picked answers and does the work; the other reviews its answer
-and the files, and fixes what is wrong; they take turns until one starts
-its reply with AGREED, for at most four turns, since every turn uses your
-plan. They work one at a time in the real folder, so approvals and
-checkpoints work as usual, and Stop ends it at any turn.
+Talk it over, the button next to the "+", has a second Claude or ChatGPT
+model work on your message with the one you picked; click it to pick which.
+The model you picked answers and does the work; the other checks the answer
+and the files and pushes back. Each turn looks things up and cites its
+sources, and starts with "I agree." or "I disagree.". They take turns until
+one agrees, for at most six turns, since every turn uses your plan, and the
+chat says who won and the fact that settled it. They work one at a time in
+the real folder, so approvals and checkpoints work as usual, and Stop ends
+it at any turn.
 
 Second opinion is the button with a check in a speech bubble under any
 reply. Your other model reads the request, the answer and a diff of the
@@ -148,7 +144,7 @@ any model, or jump to any chat. In an empty message box, Up and Down bring
 back what you sent before, as in a terminal. When a model reasons before it
 answers, a quiet "Thought for Ns" row keeps that reasoning; click it to read.
 
-Settings (⌘,) holds web search, how Compare works, the token limits for
+Settings (⌘,) holds web search, the token limits for
 second opinions and quick checks, and the attachments Gerb keeps.
 
 When a model may search the web, Gerb asks it to answer from the pages it

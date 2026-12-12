@@ -16,7 +16,6 @@ pub const CHECK_LIMITS: [u64; 3] = [30, 60, 120];
 pub struct Settings {
     pub window: Retained<NSWindow>,
     web: Retained<NSButton>,
-    compare: Retained<NSPopUpButton>,
     review: Retained<NSPopUpButton>,
     check: Retained<NSPopUpButton>,
     attachments: Retained<NSTextField>,
@@ -89,12 +88,6 @@ impl Settings {
                 mtm,
             )
         };
-        let compare = popup(
-            mtm,
-            &[("Side by side", 0), ("Talk it over", 1)],
-            target,
-            sel!(settingCompare:),
-        );
         let review = popup(
             mtm,
             &REVIEW_LIMITS.map(|k| (format!("{k}k tokens"), k as isize)),
@@ -123,10 +116,9 @@ impl Settings {
         files.addArrangedSubview(&attachments);
         files.addArrangedSubview(&clear);
 
-        let rows: [(&str, Vec<&NSView>); 7] = [
+        let rows: [(&str, Vec<&NSView>); 6] = [
             ("Appearance:", vec![&look]),
             ("Web search:", vec![&web]),
-            ("Compare:", vec![&compare]),
             ("Second opinion limit:", vec![&review]),
             ("Quick check limit:", vec![&check]),
             ("Attachments:", vec![&files]),
@@ -160,7 +152,6 @@ impl Settings {
         Settings {
             window,
             web,
-            compare,
             review,
             check,
             attachments,
@@ -169,13 +160,12 @@ impl Settings {
     }
 
     /// Shows the window with every control as the choices stand now.
-    pub fn show(&self, web: bool, talk: bool) {
+    pub fn show(&self, web: bool) {
         self.web.setState(if web {
             NSControlStateValueOn
         } else {
             NSControlStateValueOff
         });
-        self.compare.selectItemWithTag(talk as isize);
         self.look.selectItemWithTag(look());
         let review = limit("ReviewLimit", crate::picker::REVIEW_BUDGET) / 1000;
         self.review.selectItemWithTag(review as isize);

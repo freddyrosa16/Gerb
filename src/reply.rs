@@ -548,19 +548,6 @@ fn mono(size: f64) -> Retained<NSFont> {
 }
 
 /// One block as styled text.
-/// A whole answer as styled text, block after block, for places that show
-/// it in one label, such as a side of a comparison.
-pub fn rich_document(source: &str) -> Retained<NSMutableAttributedString> {
-    let out = NSMutableAttributedString::new();
-    for (i, block) in crate::markdown::parse(source, false).iter().enumerate() {
-        if i > 0 {
-            append(&out, "\n\n", &NSFont::systemFontOfSize(6.0), None);
-        }
-        out.appendAttributedString(&rich(block));
-    }
-    out
-}
-
 fn rich(block: &Block) -> Retained<NSMutableAttributedString> {
     let out = NSMutableAttributedString::new();
     let paragraph = NSMutableParagraphStyle::new();

@@ -307,9 +307,9 @@ pub fn name_of(model: Option<&str>) -> Option<String> {
 }
 
 /// Another model, as the other side of a comparison, at its usual effort.
-pub fn lane_for(entry: usize) -> crate::compare::Lane {
+pub fn lane_for(entry: usize) -> crate::lane::Lane {
     let e = &entries()[entry];
-    crate::compare::Lane {
+    crate::lane::Lane {
         model: e.model.clone(),
         choice: crate::cli::Choice {
             effort: e.plan.as_ref().and_then(starting_effort),
@@ -323,7 +323,7 @@ pub fn lane_for(entry: usize) -> crate::compare::Lane {
 
 /// Another model as a reviewer: at its lightest effort and looking only,
 /// so a check is quick and light on the person's plan.
-pub fn reviewer_for(entry: usize) -> crate::compare::Lane {
+pub fn reviewer_for(entry: usize) -> crate::lane::Lane {
     let mut lane = lane_for(entry);
     let order = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
     lane.choice.effort = entries()[entry].plan.as_ref().and_then(|plan| {
@@ -1394,9 +1394,9 @@ impl Picker {
     }
 
     /// The picked model as one side of a comparison.
-    pub fn current_lane(&self) -> crate::compare::Lane {
+    pub fn current_lane(&self) -> crate::lane::Lane {
         let entry = &entries()[self.selected()];
-        crate::compare::Lane {
+        crate::lane::Lane {
             model: entry.model.clone(),
             choice: self.choice(),
             name: entry.name.clone(),

@@ -49,21 +49,6 @@ pub fn review_prompt(other: &str, last_turn: bool, first_reply: bool) -> String 
     )
 }
 
-/// Whether a message asks the two models to talk among themselves, so
-/// Talk it over runs even while Side by side is chosen.
-pub fn asks_to_debate(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    [
-        "debate",
-        "talk to each other",
-        "argue",
-        "discuss it",
-        "discuss this",
-    ]
-    .iter()
-    .any(|words| lower.contains(words))
-}
-
 /// Added to the first answer of a discussion: it opens a debate on facts.
 pub fn opening(request: &str, other: &str) -> String {
     format!(
@@ -157,52 +142,6 @@ pub fn trim_change(change: &str, most: usize) -> (String, usize) {
     (kept, left)
 }
 
-/// What Gerb asks a judge about two answers to the same request. The sides
-/// are A and B, not model names, so a judge can't favor its own maker.
-pub fn verdict_prompt(request: &str, sides: &[(String, crate::checkpoints::ReviewDiff)]) -> String {
-    let mut shown = String::new();
-    for (n, (answer, diff)) in sides.iter().enumerate() {
-        let side = (b'A' + n as u8) as char;
-        let (answer, left) = trim_change(answer, 3_000);
-        let more = if left > 0 {
-            format!("\n… and {left} more lines")
-        } else {
-            String::new()
-        };
-        let changes = if diff.files == 0 {
-            "No files changed.".to_string()
-        } else {
-            diff.text.clone()
-        };
-        shown.push_str(&format!(
-            "<side {side}>\nIts answer:\n{answer}{more}\n\nWhat it changed:\n{changes}\n</side {side}>\n\n"
-        ));
-    }
-    format!(
-        "Two AI assistants each did the same request in their own copy of the \
-         folder. Judge which did it better: correct, complete, and no more than \
-         asked. Don't change any files, and don't open any: judge from what is \
-         shown.\n\nThe request:\n<request>\n{request}\n</request>\n\n{shown}\
-         Answer in at most three short lines. Start with exactly \"Side A is \
-         better\", \"Side B is better\" or \"About the same\", then say why, \
-         naming a real difference. Always call them Side A and Side B. No \
-         preamble."
-    )
-}
-
-/// Which side a verdict picked, from its first words.
-pub fn winner(verdict: &str) -> Option<usize> {
-    let start = verdict.trim_start_matches(['*', ' ', '\n']);
-    let start = start.strip_prefix("Side ").unwrap_or(start);
-    if start.starts_with("A is better") {
-        Some(0)
-    } else if start.starts_with("B is better") {
-        Some(1)
-    } else {
-        None
-    }
-}
-
 /// What Gerb asks a model about a change waiting for the person's OK.
 pub fn change_check_prompt(author: &str, request: &str, change: &str) -> String {
     let (change, left) = trim_change(change, 8_000);
@@ -229,7 +168,7 @@ pub fn change_check_prompt(author: &str, request: &str, change: &str) -> String 
 /// Runs a reviewer with nothing shown and nothing allowed, and gives back
 /// its last words.
 pub fn quiet_review(
-    lane: &crate::compare::Lane,
+    lane: &crate::lane::Lane,
     folder: &std::path::Path,
     prompt: &str,
     cancel: &std::sync::atomic::AtomicBool,
@@ -372,28 +311,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_verdict_is_blind_and_its_pick_is_read() {
-        let diff = crate::checkpoints::ReviewDiff {
-            text: "+def mode(n): ...".into(),
-            files: 1,
-            shown: 1,
-        };
-        let prompt = verdict_prompt(
-            "Add mode()",
-            &[
-                ("Done.".into(), diff),
-                ("I changed nothing.".into(), Default::default()),
-            ],
-        );
-        assert!(prompt.contains("<side A>") && prompt.contains("<side B>"));
-        assert!(prompt.contains("No files changed."));
-        assert!(!prompt.contains("Sonnet") && !prompt.contains("GPT"));
-        assert_eq!(winner("**Side B is better** — it tests ties."), Some(1));
-        assert_eq!(winner("A is better: shorter."), Some(0));
-        assert_eq!(winner("About the same."), None);
-    }
-
-    #[test]
     fn a_long_change_is_cut_at_a_line_and_says_how_much() {
         let change: String = (0..2000).map(|i| format!("+line {i}\n")).collect();
         let (kept, left) = trim_change(&change, 8_000);
@@ -504,10 +421,6 @@ mod tests {
     fn the_last_turn_asks_for_a_final_answer() {
         assert!(review_prompt("Sonnet 5.5", true, false).contains("last turn"));
         assert!(review_prompt("Sonnet 5.5", false, true).contains("did not pick"));
-        assert!(asks_to_debate(
-            "i want them to talk to each other so they can debate"
-        ));
-        assert!(!asks_to_debate("fix the bug in main.py"));
         assert!(!review_prompt("Sonnet 5.5", false, false).contains("last turn"));
     }
 }

@@ -147,9 +147,6 @@ struct Pending {
     change: String,
 }
 
-/// A check of a waiting change: where the answer comes, and its label.
-type Verdict = std::sync::mpsc::Receiver<(Result<String, String>, crate::agent::Spent, u64)>;
-
 type Check = (
     std::sync::mpsc::Receiver<(Result<String, String>, crate::agent::Spent, u64)>,
     Retained<NSTextField>,
@@ -193,8 +190,6 @@ struct Ivars {
     /// A check of the waiting change by another model: its answer comes on
     /// the receiver and goes in the label.
     check: RefCell<Option<Check>>,
-    /// The comparison's verdict, while a judge is reading.
-    verdict: RefCell<Option<Verdict>>,
     /// What the running turn has used so far, for the line at its end.
     spent: Cell<Option<crate::agent::Spent>>,
     chats: RefCell<Vec<Chat>>, // newest first, the order the sidebar shows
@@ -258,13 +253,8 @@ struct Ivars {
     /// The model to compare with (its place in the picker's list), or None
     /// while Compare is off.
     compare_with: Cell<Option<usize>>,
-    /// With Compare on: true to have the two talk it over in turns instead
-    /// of answering side by side.
-    talk: Cell<bool>,
     /// A discussion is running, so turn changes say who speaks.
     discussing: Cell<bool>,
-    /// The comparison on screen, and its chat.
-    compare: RefCell<Option<(u64, crate::compare_view::CompareCard)>>,
     /// Links of the source cards; a card's tag is its index.
     links: RefCell<Vec<String>>,
     /// Counts toasts, so an old toast's timer cannot hide a newer one.
@@ -597,14 +587,8 @@ define_class!(
             self.sync_effort();
             self.tick_prompt();
             self.tick_check();
-            self.tick_verdict();
             self.tick_favicons();
             self.ivars().pictures.borrow_mut().retain(|picture| !picture.arrived());
-            if self.ivars().running.get().is_some() {
-                if let Some((_, card)) = self.ivars().compare.borrow().as_ref() {
-                    card.tick();
-                }
-            }
             if let Some(chat) = self.views().toaster.tick() {
                 self.open_chat(chat);
             }
@@ -851,7 +835,7 @@ define_class!(
                 .ivars()
                 .settings
                 .get_or_init(|| crate::settings::Settings::new(self.mtm(), self));
-            settings.show(WEB_SEARCH_ON.load(Ordering::Relaxed), self.ivars().talk.get());
+            settings.show(WEB_SEARCH_ON.load(Ordering::Relaxed));
         }
 
         #[unsafe(method(settingWeb:))]
@@ -867,17 +851,6 @@ define_class!(
             NSUserDefaults::standardUserDefaults()
                 .setInteger_forKey(sender.selectedTag(), ns_string!("Appearance"));
             crate::settings::apply_look(self.mtm());
-        }
-
-        #[unsafe(method(settingCompare:))]
-        fn setting_compare(&self, sender: &NSPopUpButton) {
-            let talk = sender.selectedTag() == 1;
-            self.ivars().talk.set(talk);
-            NSUserDefaults::standardUserDefaults().setBool_forKey(talk, ns_string!("CompareTalk"));
-            // If Compare is on, its button says the new way.
-            if let Some(with) = self.ivars().compare_with.get() {
-                self.set_compare(Some(with));
-            }
         }
 
         #[unsafe(method(settingReviewLimit:))]
@@ -979,30 +952,32 @@ define_class!(
             self.views().checkpoints.toggle();
         }
 
-        /// The globe in the message box switches web search on and off.
-        /// Compare on, with the usual other model, or off.
+        /// Talk it over on, with the usual other model, or off.
         #[unsafe(method(toggleCompare:))]
         fn toggle_compare(&self, _sender: Option<&AnyObject>) {
             let views = self.views();
             let next = match self.ivars().compare_with.get() {
                 Some(_) => None,
-                // The last model compared with, if it is from another maker;
-                // otherwise one that is, so Compare pits ChatGPT against
-                // Claude by default, whichever is picked.
-                None => remembered_compare()
-                    .filter(|i| views.picker.others().contains(i) && views.picker.other_maker(*i))
-                    .or_else(|| views.picker.alternative())
-                    .or_else(|| remembered_compare().filter(|i| views.picker.others().contains(i)))
-                    .or_else(|| views.picker.others().first().copied()),
+                // The last model talked with, if it is from another maker;
+                // otherwise one that is, so ChatGPT talks with Claude by
+                // default, whichever is picked.
+                None => {
+                    let partners = partners(&views.picker);
+                    remembered_compare()
+                        .filter(|i| partners.contains(i) && views.picker.other_maker(*i))
+                        .or_else(|| partners.iter().copied().find(|&i| views.picker.other_maker(i)))
+                        .or_else(|| remembered_compare().filter(|i| partners.contains(i)))
+                        .or_else(|| partners.first().copied())
+                }
             };
             if self.ivars().compare_with.get().is_none() && next.is_none() {
-                self.toast("Compare needs a second model that works");
+                self.toast("Talk it over needs a second Claude or ChatGPT model");
                 return;
             }
             self.set_compare(next);
         }
 
-        /// The other model, picked from Compare's right-click menu.
+        /// The other model, picked from Talk it over's menu.
         #[unsafe(method(chooseCompare:))]
         fn choose_compare(&self, sender: &NSMenuItem) {
             let entry = sender.tag() as usize;
@@ -1015,7 +990,6 @@ define_class!(
             self.set_compare(Some(entry));
         }
 
-        /// Side by side (tag 0) or talking it over (tag 1).
         /// Back to one model.
         #[unsafe(method(compareOff:))]
         fn compare_off(&self, _sender: Option<&AnyObject>) {
@@ -1056,72 +1030,6 @@ define_class!(
             }
         }
 
-        #[unsafe(method(setCompareMode:))]
-        fn set_compare_mode(&self, sender: &NSMenuItem) {
-            let talk = sender.tag() == 1;
-            self.ivars().talk.set(talk);
-            NSUserDefaults::standardUserDefaults().setBool_forKey(talk, ns_string!("CompareTalk"));
-            let with = self
-                .ivars()
-                .compare_with
-                .get()
-                .or_else(|| self.views().picker.alternative());
-            self.set_compare(with);
-        }
-
-        /// A blind verdict on the comparison: another model reads both
-        /// answers and changes as A and B and says which is better.
-        #[unsafe(method(judgeCompare:))]
-        fn judge_compare(&self, sender: &NSButton) {
-            let Some((request, sides)) = self
-                .ivars()
-                .compare
-                .borrow()
-                .as_ref()
-                .and_then(|(_, card)| Some((card.request.clone(), card.sides()?)))
-            else {
-                return;
-            };
-            let views = self.views();
-            let Some(judge) = self
-                .ivars()
-                .compare_with
-                .get()
-                .or_else(|| views.picker.alternative())
-            else {
-                self.toast("Sign in to a second plan to get a verdict.");
-                return;
-            };
-            sender.setEnabled(false);
-            let lane = crate::picker::reviewer_for(judge);
-            if let Some((_, card)) = self.ivars().compare.borrow().as_ref() {
-                card.judging(&lane.name);
-            }
-            let folder = self.ivars().workspace.borrow().clone().unwrap_or_default();
-            let prompt = crate::discuss::verdict_prompt(&request, &sides);
-            let (tell, answer) = std::sync::mpsc::channel();
-            let cancel = self.ivars().session.cancel.clone();
-            std::thread::spawn(move || {
-                let began = std::time::Instant::now();
-                let (words, spent) = crate::discuss::quiet_review(&lane, &folder, &prompt, &cancel);
-                let _ = tell.send((words, spent, began.elapsed().as_secs().max(1)));
-            });
-            *self.ivars().verdict.borrow_mut() = Some(answer);
-        }
-
-        /// Keep one side of the comparison.
-        #[unsafe(method(keepLane:))]
-        fn keep_lane(&self, sender: &NSButton) {
-            if self.ivars().running.get().is_some() {
-                return;
-            }
-            let Some(chat) = self.ivars().compare.borrow().as_ref().map(|c| c.0) else {
-                return;
-            };
-            sender.setEnabled(false);
-            let lane = sender.tag() as usize;
-            let _ = self.ivars().session.commands.send(Command::Keep { chat, lane });
-        }
 
         #[unsafe(method(toggleWeb:))]
         fn toggle_web(&self, _sender: Option<&AnyObject>) {
@@ -1468,7 +1376,6 @@ impl Delegate {
             always: RefCell::new(Vec::new()),
             workspace: RefCell::new(start_folder()),
             check: RefCell::new(None),
-            verdict: RefCell::new(None),
             spent: Cell::new(None),
             chats: RefCell::new(Vec::new()),
             current: Cell::new(0),
@@ -1500,16 +1407,7 @@ impl Delegate {
             searches: RefCell::new(Vec::new()),
             plans: RefCell::new(Vec::new()),
             compare_with: Cell::new(None),
-            // Talking it over is the usual way, until the person picks
-            // side by side.
-            talk: Cell::new(
-                NSUserDefaults::standardUserDefaults()
-                    .objectForKey(ns_string!("CompareTalk"))
-                    .is_none()
-                    || NSUserDefaults::standardUserDefaults().boolForKey(ns_string!("CompareTalk")),
-            ),
             discussing: Cell::new(false),
-            compare: RefCell::new(None),
             links: RefCell::new(Vec::new()),
             side: RefCell::new(Vec::new()),
             plan_model: RefCell::new(String::new()),
@@ -2292,11 +2190,11 @@ impl Delegate {
         globe_look(&globe, on);
 
         let compare = symbol_button(mtm, "square.split.2x1", "", self, sel!(compareMenu:));
-        compare.setAccessibilityLabel(Some(ns_string!("Compare")));
+        compare.setAccessibilityLabel(Some(ns_string!("Talk it over")));
         compare.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         compare.setToolTip(Some(ns_string!(
-            "Work with a second model: the two talk it over, or both answer side by side. \
-             Click to pick the model and the way."
+            "Talk it over with a second model: one answers, the other checks it and \
+             pushes back. Click to pick the model."
         )));
         globe_look(&compare, false);
 
@@ -2460,14 +2358,21 @@ impl Delegate {
                 NSApplication::sharedApplication(mtm).terminate(None)
             });
         }
-        // Compare as it was left: on with its model, or off.
+        // Talk it over as it was left: on with its model, or off.
         let on = NSUserDefaults::standardUserDefaults().boolForKey(ns_string!("CompareOn"));
         let with = on
             .then(|| {
                 let views = self.views();
+                let partners = partners(&views.picker);
                 remembered_compare()
-                    .filter(|i| views.picker.others().contains(i))
-                    .or_else(|| views.picker.alternative())
+                    .filter(|i| partners.contains(i))
+                    .or_else(|| {
+                        partners
+                            .iter()
+                            .copied()
+                            .find(|&i| views.picker.other_maker(i))
+                    })
+                    .or_else(|| partners.first().copied())
             })
             .flatten();
         self.set_compare(with);
@@ -2920,14 +2825,7 @@ impl Delegate {
         let views = self.views();
         views.status.row.removeFromSuperview();
         let running = self.ivars().running.get();
-        // A comparison's columns say how each side is doing.
-        let comparing = self
-            .ivars()
-            .compare
-            .borrow()
-            .as_ref()
-            .is_some_and(|(chat, _)| Some(*chat) == running);
-        if running.is_some() && running == Some(self.ivars().current.get()) && !comparing {
+        if running.is_some() && running == Some(self.ivars().current.get()) {
             views.rows.addArrangedSubview(&views.status.row);
             self.scroll_to_bottom();
         }
@@ -3328,10 +3226,8 @@ impl Delegate {
         NSUserDefaults::standardUserDefaults()
             .setBool_forKey(with.is_some(), ns_string!("CompareOn"));
         let entries = crate::picker::entries();
-        let talk = self.ivars().talk.get();
         let title = match with {
-            Some(i) if talk => format!(" Talk with {}", entries[i].name),
-            Some(i) => format!(" vs {}", entries[i].name),
+            Some(i) => format!(" Talk with {}", entries[i].name),
             None => String::new(),
         };
         views.compare.setTitle(&NSString::from_str(&title));
@@ -3339,9 +3235,8 @@ impl Delegate {
             Some(_) => globe_look(&views.compare, true),
             None => globe_look(&views.compare, false),
         }
-        // The menu a click on the button opens: which model works with the
-        // picked one (other makers first, for other eyes), how the two
-        // work together, and off.
+        // The menu a click on the button opens: which model talks it over
+        // with the picked one (other makers first, for other eyes), and off.
         let menu = NSMenu::new(mtm);
         let heading = |words: &str| {
             let item = menu_item(mtm, words, None, "");
@@ -3349,37 +3244,13 @@ impl Delegate {
             item
         };
         menu.addItem(&heading("Work with"));
-        let mut others = views.picker.others();
-        // Claude and ChatGPT models from the other maker first, then the
-        // same maker's, then models on this Mac, which can't talk it over.
-        others.sort_by_key(|&i| {
-            let local = entries[i]
-                .model
-                .as_deref()
-                .and_then(crate::cli::plan_model)
-                .is_none();
-            (local, !views.picker.other_maker(i))
-        });
+        // The other maker's models come first.
+        let mut others = partners(&views.picker);
+        others.sort_by_key(|&i| !views.picker.other_maker(i));
         for i in others {
             let item = menu_item(mtm, &entries[i].name, Some(sel!(chooseCompare:)), "");
             item.setTag(i as isize);
             if with == Some(i) {
-                item.setState(NSControlStateValueOn);
-            }
-            menu.addItem(&item);
-        }
-        menu.addItem(&NSMenuItem::separatorItem(mtm));
-        menu.addItem(&heading("How"));
-        for (tag, words) in [
-            (
-                1,
-                "Talk it over: one answers, the other reads it and pushes back",
-            ),
-            (0, "Side by side: both answer, you keep one"),
-        ] {
-            let item = menu_item(mtm, words, Some(sel!(setCompareMode:)), "");
-            item.setTag(tag);
-            if talk == (tag == 1) {
                 item.setState(NSControlStateValueOn);
             }
             menu.addItem(&item);
@@ -3755,9 +3626,9 @@ impl Delegate {
             ),
             item(
                 if comparing {
-                    "Turn Compare off"
+                    "Turn Talk it over off"
                 } else {
-                    "Turn Compare on"
+                    "Turn Talk it over on"
                 },
                 "",
                 Action::Compare,
@@ -4165,13 +4036,16 @@ impl Delegate {
             chat.tag = Some(views.picker.chosen_tag());
             chat.plan = None;
         }
-        // The last comparison's Keep buttons go once the chat moves on.
-        if let Some((_, card)) = self.ivars().compare.borrow_mut().take() {
-            card.close();
-        }
+        // Only Claude and ChatGPT models can talk it over; a model on this
+        // Mac answers on its own.
+        let talks = views
+            .picker
+            .chosen()
+            .as_deref()
+            .and_then(crate::cli::plan_model)
+            .is_some();
         let other = self.ivars().compare_with.get();
-        let talk = self.ivars().talk.get() || crate::discuss::asks_to_debate(typed);
-        if let Some(other) = other.filter(|_| !typed.starts_with('/') && talk) {
+        if let Some(other) = other.filter(|_| talks && !typed.starts_with('/')) {
             let lanes = vec![views.picker.current_lane(), crate::picker::lane_for(other)];
             let title = self
                 .ivars()
@@ -4186,41 +4060,6 @@ impl Delegate {
             let _ = self.ivars().session.commands.send(Command::Discuss {
                 chat: id,
                 text: typed.to_string(),
-                title,
-                lanes,
-            });
-            return;
-        }
-        if let Some(other) = other.filter(|_| !typed.starts_with('/')) {
-            let lanes = vec![views.picker.current_lane(), crate::picker::lane_for(other)];
-            let names: Vec<(String, String)> = lanes
-                .iter()
-                .map(|l| (l.name.clone(), l.logo.clone()))
-                .collect();
-            let card = crate::compare_view::CompareCard::new(
-                self.mtm(),
-                &names,
-                typed,
-                self,
-                sel!(keepLane:),
-                sel!(judgeCompare:),
-            );
-            let row = card.row.clone();
-            *self.ivars().compare.borrow_mut() = Some((id, card));
-            self.add_row(id, row);
-            let title = self
-                .ivars()
-                .chats
-                .borrow()
-                .iter()
-                .find(|chat| chat.id == id)
-                .map(|chat| chat.title.clone())
-                .unwrap_or_default();
-            self.ivars().inline.set(Some(id));
-            let _ = self.ivars().session.commands.send(Command::Compare {
-                chat: id,
-                text: typed.to_string(),
-                effort,
                 title,
                 lanes,
             });
@@ -4286,42 +4125,6 @@ impl Delegate {
                     self.views().checkpoints.close();
                 }
                 Err(problem) => self.toast(&problem),
-            }
-            return;
-        }
-        if let UiEvent::Lane(lane, news) = event {
-            if let Some((_, card)) = self.ivars().compare.borrow_mut().as_mut() {
-                card.event(lane, news);
-            }
-            self.place_status();
-            return;
-        }
-        if let UiEvent::CompareDone { chat } = event {
-            if self.ivars().running.get() == Some(chat) {
-                self.tell_finished(chat, true, "Both answers are ready to compare");
-                self.set_running(None);
-            }
-            return;
-        }
-        if let UiEvent::Kept { chat, lane, result } = event {
-            match result {
-                Ok(files) => {
-                    let name = match self.ivars().compare.borrow_mut().as_mut() {
-                        Some((c, card)) if *c == chat => {
-                            card.kept(lane);
-                            card.name(lane)
-                        }
-                        _ => String::new(),
-                    };
-                    let files = match files {
-                        0 => String::new(),
-                        1 => " · put 1 file in the folder".to_string(),
-                        n => format!(" · put {n} files in the folder"),
-                    };
-                    let words = format!("Kept {name}’s answer{files}");
-                    self.add_row(chat, divider_row(self.mtm(), "checkmark", &words));
-                }
-                Err(problem) => self.toast(&format!("Couldn't keep it: {problem}")),
             }
             return;
         }
@@ -4812,9 +4615,6 @@ impl Delegate {
             | UiEvent::Speaker { .. }
             | UiEvent::Settled { .. }
             | UiEvent::Stance { .. }
-            | UiEvent::Lane(..)
-            | UiEvent::CompareDone { .. }
-            | UiEvent::Kept { .. }
             // Unwrapped in `tick` before it gets here.
             | UiEvent::For(..) => {}
             UiEvent::Agent(Event::Limit(limit)) => {
@@ -5280,29 +5080,6 @@ impl Delegate {
         }
     }
 
-    /// Shows a finished check of the waiting change.
-    fn tick_verdict(&self) {
-        let done = match &*self.ivars().verdict.borrow() {
-            Some(answer) => match answer.try_recv() {
-                Ok(done) => Some(done),
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(_) => Some((Err("The verdict stopped.".into()), Default::default(), 0)),
-            },
-            None => None,
-        };
-        if let Some((result, spent, seconds)) = done {
-            self.ivars().verdict.take();
-            let cost = if spent.total() > 0 {
-                format!(" · {seconds}s · {}", spent.words())
-            } else {
-                String::new()
-            };
-            if let Some((_, card)) = self.ivars().compare.borrow().as_ref() {
-                card.verdict(result, &cost);
-            }
-        }
-    }
-
     fn tick_check(&self) {
         let done = match &*self.ivars().check.borrow() {
             Some((answer, label)) => match answer.try_recv() {
@@ -5737,6 +5514,23 @@ fn globe_look(globe: &NSButton, on: bool) {
 }
 
 /// The model Compare last used, by its place in the picker's list.
+/// The models that can talk it over with the picked one: Claude and
+/// ChatGPT models, as models on this Mac can't.
+fn partners(picker: &crate::picker::Picker) -> Vec<usize> {
+    let entries = crate::picker::entries();
+    picker
+        .others()
+        .into_iter()
+        .filter(|&i| {
+            entries[i]
+                .model
+                .as_deref()
+                .and_then(crate::cli::plan_model)
+                .is_some()
+        })
+        .collect()
+}
+
 fn remembered_compare() -> Option<usize> {
     let key = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("CompareWith"))?;
     let key = key.to_string();

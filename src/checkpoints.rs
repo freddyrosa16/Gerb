@@ -208,65 +208,6 @@ fn git(store: &Path, folder: &Path) -> Command {
     command
 }
 
-/// Copies the folder, as Gerb would snapshot it, into `dest`: the files
-/// git would keep, without what .gitignore leaves out.
-pub fn copy_to(folder: &Path, dest: &Path) -> Result<(), String> {
-    let tree = snapshot(folder).ok_or("Gerb couldn't read this folder.")?;
-    let store = store_for(folder).ok_or("Gerb couldn't read this folder.")?;
-    let _ = std::fs::remove_dir_all(dest);
-    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
-    let index = dest.with_extension("index");
-    for args in [
-        vec!["read-tree", tree.as_str()],
-        vec!["checkout-index", "--all", "--force"],
-    ] {
-        let ok = git(&store, dest)
-            .env("GIT_INDEX_FILE", &index)
-            .args(&args)
-            .stdout(Stdio::null())
-            .status()
-            .map_err(|e| e.to_string())?;
-        if !ok.success() {
-            let _ = std::fs::remove_file(&index);
-            return Err("Gerb couldn't copy this folder.".into());
-        }
-    }
-    let _ = std::fs::remove_file(&index);
-    Ok(())
-}
-
-/// Puts the changes made in a copy (from `changed` on it) into the real
-/// folder; returns how many files it touched.
-pub fn apply(copy: &Path, folder: &Path, changes: &[(char, String)]) -> Result<usize, String> {
-    for (status, path) in changes {
-        let target = folder.join(path);
-        if *status == 'D' {
-            match std::fs::remove_file(&target) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
-                _ => {}
-            }
-            continue;
-        }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        std::fs::copy(copy.join(path), &target).map_err(|e| e.to_string())?;
-    }
-    Ok(changes.len())
-}
-
-/// Removes a copy and the store Gerb kept for it.
-pub fn remove_copy(copy: &Path) {
-    if let Some(store) = store_for(copy) {
-        let _ = std::fs::remove_dir_all(store);
-    }
-    let _ = std::fs::remove_dir_all(copy);
-    // Its "<chat>-<side>" folder too, once empty.
-    if let Some(parent) = copy.parent() {
-        let _ = std::fs::remove_dir(parent);
-    }
-}
-
 /// The folder as it is now, as a git tree, or None if it can't be taken.
 pub fn snapshot(folder: &Path) -> Option<String> {
     let store = store_for(folder)?;
@@ -533,42 +474,6 @@ mod tests {
         assert!(review.text.contains("big.py (+5000 −0 lines)"));
         assert!(review.text.len() < 13_000);
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_copy_can_change_and_be_applied_back() {
-        let root = std::env::temp_dir().join(format!("gerb-copy-{}", std::process::id()));
-        BASE.with(|b| *b.borrow_mut() = root.join("home"));
-        let dir = root.join("work");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("keep.txt"), "a").unwrap();
-        std::fs::write(dir.join("gone.txt"), "b").unwrap();
-        let copy = dir.with_extension("copy");
-        copy_to(&dir, &copy).unwrap();
-        assert_eq!(std::fs::read_to_string(copy.join("keep.txt")).unwrap(), "a");
-        let before = snapshot(&copy).unwrap();
-        std::fs::write(copy.join("keep.txt"), "changed").unwrap();
-        std::fs::remove_file(copy.join("gone.txt")).unwrap();
-        std::fs::create_dir_all(copy.join("new")).unwrap();
-        std::fs::write(copy.join("new/file.txt"), "c").unwrap();
-        let after = snapshot(&copy).unwrap();
-        let changes = changed(&copy, &before, &after);
-        assert_eq!(changes.len(), 3);
-        // The real folder doesn't change until the copy is applied.
-        assert_eq!(std::fs::read_to_string(dir.join("keep.txt")).unwrap(), "a");
-        assert_eq!(apply(&copy, &dir, &changes).unwrap(), 3);
-        assert_eq!(
-            std::fs::read_to_string(dir.join("keep.txt")).unwrap(),
-            "changed"
-        );
-        assert!(!dir.join("gone.txt").exists());
-        assert_eq!(
-            std::fs::read_to_string(dir.join("new/file.txt")).unwrap(),
-            "c"
-        );
-        remove_copy(&copy);
-        assert!(!copy.exists());
-        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

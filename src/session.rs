@@ -29,20 +29,12 @@ pub enum Command {
         /// The model's logo, for the turn's checkpoint.
         logo: String,
     },
-    /// One prompt to two models at once, each in its own copy of the folder.
-    Compare {
-        chat: u64,
-        text: String,
-        effort: Effort,
-        title: String,
-        lanes: Vec<crate::compare::Lane>,
-    },
     /// Two models take turns on one request in the chat.
     Discuss {
         chat: u64,
         text: String,
         title: String,
-        lanes: Vec<crate::compare::Lane>,
+        lanes: Vec<crate::lane::Lane>,
     },
     /// Another model reviews one answer and the files its turn changed,
     /// without changing anything.
@@ -51,12 +43,7 @@ pub enum Command {
         question: String,
         answer: String,
         author: String,
-        lane: crate::compare::Lane,
-    },
-    /// Keep one side of a comparison: its files and its answer.
-    Keep {
-        chat: u64,
-        lane: usize,
+        lane: crate::lane::Lane,
     },
     /// Put a chat back to one of its checkpoints.
     Rewind {
@@ -91,18 +78,6 @@ pub enum UiEvent {
         reply: Sender<bool>,
     },
     Finished(Result<(), String>),
-    /// News from one side of a comparison.
-    Lane(usize, crate::compare::LaneEvent),
-    /// Both sides of a comparison are done.
-    CompareDone {
-        chat: u64,
-    },
-    /// A side was kept: how many files went into the folder.
-    Kept {
-        chat: u64,
-        lane: usize,
-        result: Result<usize, String>,
-    },
     /// In a discussion, the next model's turn begins.
     Speaker {
         chat: u64,
@@ -320,79 +295,8 @@ pub fn spawn(mut workspace: PathBuf, saved: Vec<Saved>, file: Option<PathBuf>) -
             }
         };
         let mut host = ChannelHost(outbox.clone(), None, None);
-        // Comparisons waiting for the person to keep a side.
-        let mut pending: HashMap<
-            u64,
-            (
-                String,
-                Vec<crate::compare::Lane>,
-                Vec<crate::compare::Outcome>,
-            ),
-        > = HashMap::new();
-        let drop_pending = |pending: &mut HashMap<u64, _>, chat: u64| {
-            let gone: Option<(
-                String,
-                Vec<crate::compare::Lane>,
-                Vec<crate::compare::Outcome>,
-            )> = pending.remove(&chat);
-            for outcome in gone.map(|p| p.2).unwrap_or_default() {
-                if let Some(copy) = outcome.copy {
-                    crate::checkpoints::remove_copy(&copy);
-                }
-            }
-        };
         for command in inbox {
-            if let Command::Send { chat, .. }
-            | Command::Compare { chat, .. }
-            | Command::Discuss { chat, .. }
-            | Command::Forget(chat) = &command
-            {
-                drop_pending(&mut pending, *chat);
-            }
             match command {
-                Command::Compare {
-                    chat,
-                    text,
-                    effort,
-                    title,
-                    lanes,
-                } => {
-                    order.retain(|&id| id != chat);
-                    order.insert(0, chat);
-                    let saved = chats.entry(chat).or_insert_with(|| Saved {
-                        id: chat,
-                        title: title.clone(),
-                        folder: (!workspace.as_os_str().is_empty()).then(|| workspace.clone()),
-                        messages: Vec::new(),
-                        sessions: Vec::new(),
-                        context: None,
-                        checkpoints: Default::default(),
-                        model: None,
-                    });
-                    cancel_flag.store(false, Ordering::Relaxed);
-                    let history = saved.messages.clone();
-                    let lanes_out = outbox.clone();
-                    let lanes_out = std::sync::Mutex::new(lanes_out);
-                    let send = move |lane: usize, event: crate::compare::LaneEvent| {
-                        if let Ok(out) = lanes_out.lock() {
-                            let _ = out.send(UiEvent::Lane(lane, event));
-                        }
-                    };
-                    let ask = crate::compare::asker(outbox.clone());
-                    let outcomes = crate::compare::run(
-                        chat,
-                        &workspace,
-                        &text,
-                        effort,
-                        &history,
-                        &lanes,
-                        &cancel_flag,
-                        &send,
-                        &ask,
-                    );
-                    pending.insert(chat, (text, lanes, outcomes));
-                    let _ = outbox.send(UiEvent::CompareDone { chat });
-                }
                 Command::Discuss {
                     chat,
                     text,
@@ -626,58 +530,11 @@ pub fn spawn(mut workspace: PathBuf, saved: Vec<Saved>, file: Option<PathBuf>) -
                     });
                     let _ = outbox.send(UiEvent::Finished(result));
                 }
-                Command::Keep { chat, lane } => {
-                    let Some((text, lanes, mut outcomes)) = pending.remove(&chat) else {
-                        continue;
-                    };
-                    let Some(saved) = chats.get_mut(&chat) else {
-                        continue;
-                    };
-                    let folder = saved.folder.clone().unwrap_or_default();
-                    let kept = std::mem::take(&mut outcomes[lane]);
-                    let before = crate::checkpoints::snapshot(&folder);
-                    let result = match &kept.copy {
-                        Some(copy) => crate::checkpoints::apply(copy, &folder, &kept.files),
-                        None => Ok(0),
-                    };
-                    if result.is_ok() {
-                        saved.messages.extend(kept.messages.iter().cloned());
-                        // The kept side is a turn like any other.
-                        let history = &mut saved.checkpoints;
-                        let started = *history
-                            .started
-                            .get_or_insert_with(crate::checkpoints::unix_now);
-                        let id = history.list.len();
-                        history.list.push(crate::checkpoints::Checkpoint {
-                            id,
-                            title: text.lines().next().unwrap_or("").to_string(),
-                            parent: history.head,
-                            status: crate::checkpoints::Status::Done,
-                            at: crate::checkpoints::unix_now().saturating_sub(started),
-                            files: kept.files.len(),
-                            before,
-                            after: crate::checkpoints::snapshot(&folder),
-                            message: None,
-                            logo: lanes[lane].logo.clone(),
-                        });
-                        history.head = Some(id);
-                        history.fork_at = None;
-                        write(&order, &chats);
-                        let history = chats[&chat].checkpoints.clone();
-                        let _ = outbox.send(UiEvent::Checkpoints { chat, history });
-                    }
-                    for outcome in outcomes.into_iter().chain(std::iter::once(kept)) {
-                        if let Some(copy) = outcome.copy {
-                            crate::checkpoints::remove_copy(&copy);
-                        }
-                    }
-                    let _ = outbox.send(UiEvent::Kept { chat, lane, result });
-                }
                 Command::SetWorkspace(path) => workspace = path,
                 Command::Compact { chat, model } => {
                     let session = chats
                         .get(&chat)
-                        .and_then(|c| c.sessions.iter().find(|s| s.agent != "codex"))
+                        .and_then(|c| c.sessions.iter().find(|s| s.agent.starts_with("claude")))
                         .map(|s| s.id.clone());
                     let folder = chats
                         .get(&chat)
@@ -901,10 +758,11 @@ fn plan_turn(
     fork: &mut cli::Fork,
     (chat, outbox): (u64, &Sender<UiEvent>),
 ) -> Result<(), String> {
-    let key = match which {
-        cli::Agent::Claude => "claude",
-        cli::Agent::Codex => "codex",
-    };
+    // One session per model: a kept agent runs one model, and a session
+    // started for another model, even from the same maker, doesn't carry
+    // this one's conversation.
+    let key = session_key(which, name);
+    let key = key.as_str();
     let slot = saved
         .sessions
         .iter()
@@ -972,6 +830,15 @@ fn plan_turn(
     result
 }
 
+/// The name a model's session is saved under in a chat.
+fn session_key(which: cli::Agent, model: &str) -> String {
+    let maker = match which {
+        cli::Agent::Claude => "claude",
+        cli::Agent::Codex => "codex",
+    };
+    format!("{maker}:{model}")
+}
+
 /// Closes the running turn's checkpoint: the folder as the turn left it,
 /// how many files it changed, and how it ended.
 fn end_checkpoint(
@@ -1008,6 +875,18 @@ fn end_checkpoint(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_model_keeps_its_own_session() {
+        use super::{cli::Agent, session_key};
+        // Two ChatGPT models talking it over must not share a session:
+        // a kept agent runs one model, so the second would start blank.
+        assert_ne!(
+            session_key(Agent::Codex, "gpt-6.2-sol"),
+            session_key(Agent::Codex, "gpt-6-luna")
+        );
+        assert!(session_key(Agent::Claude, "claude-fable-5-2").starts_with("claude"));
+    }
+
     #[test]
     fn days_become_dates() {
         assert_eq!(super::civil(0), "1970-01-01");
