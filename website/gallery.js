@@ -1,5 +1,5 @@
 const setup = document.querySelector('#setup');
-document.querySelector('#install').onclick = () => setup.showModal();
+document.querySelectorAll('[data-install]').forEach(button => { button.onclick = () => setup.showModal(); });
 
 const models = document.querySelectorAll('.model');
 function showTip(active) {
@@ -77,7 +77,32 @@ for (const surface of [preview, zoom]) {
 }
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') showTip();
-  if (setup.open || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (!gallery.open || setup.open || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'ArrowLeft') move(-1);
   if (e.key === 'ArrowRight') move(1);
 });
+
+const gallery = document.querySelector('#gallery');
+const peek = document.querySelector('#peek');
+for (const button of document.querySelectorAll('[data-slide]')) {
+  const index = Number(button.dataset.slide);
+  button.onclick = () => {
+    peek.hidden = true;
+    move(index - current);
+    gallery.showModal();
+  };
+  if (!button.classList.contains('row')) continue;
+  button.onpointermove = event => {
+    if (event.pointerType !== 'mouse') return;
+    peek.src = slides[index].src;
+    peek.hidden = false;
+    peek.style.left = Math.min(event.clientX + 18, innerWidth - 270) + 'px';
+    peek.style.top = Math.max(8, event.clientY - 206) + 'px';
+  };
+  button.onpointerleave = () => { peek.hidden = true; };
+}
+for (const dialog of [gallery, setup]) {
+  dialog.addEventListener('click', event => {
+    if (event.target === dialog) dialog.close();
+  });
+}
