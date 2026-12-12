@@ -585,16 +585,19 @@ pub fn run_turn(
                         }
                     }
                 });
-                let me = std::env::current_exe().map_err(|e| e.to_string())?;
+                let me = gerb_exe().ok_or("Gerb can't find itself.")?;
                 let hook = format!(
                     "{} --approve {}",
-                    shell_quote(&me.display().to_string()),
+                    shell_quote(&me),
                     shell_quote(&socket.display().to_string())
                 );
                 // A reviewer's reads go through Gerb too, so it can stop them
                 // before the check would pass its token limit.
+                let own = own_tools() && !choice.read_only;
                 let matcher = if choice.read_only {
                     "Read|Grep|Glob"
+                } else if own {
+                    "mcp__gerb__run_command|mcp__gerb__write_file|mcp__gerb__edit_file"
                 } else {
                     "Bash|Edit|MultiEdit|Write|NotebookEdit"
                 };
@@ -636,7 +639,27 @@ pub fn run_turn(
                 let plain = workspace.as_os_str().is_empty() && !choice.read_only;
                 let mut allowed: Vec<&str> = Vec::new();
                 let mut rule = String::new();
-                if plain {
+                let mut servers = serde_json::Map::new();
+                if own {
+                    // Gerb's own tools in place of Claude Code's: every read,
+                    // edit, command and search runs through Gerb's code.
+                    command.arg("--tools=");
+                    let me = gerb_exe().unwrap_or_default();
+                    let web_flag = if web { "1" } else { "0" };
+                    servers.insert(
+                        "gerb".into(),
+                        json!({"command": me,
+                               "args": ["--tools", workspace.display().to_string(), web_flag]}),
+                    );
+                    allowed.extend(["mcp__gerb__read_file", "mcp__gerb__list_dir"]);
+                    if web {
+                        allowed.extend(["mcp__gerb__web_search", "mcp__gerb__read_page"]);
+                        rule.push_str(SOURCES_RULE);
+                    }
+                    if plain {
+                        rule.push_str(PLAIN_CHAT);
+                    }
+                } else if plain {
                     let tools = if web { "WebSearch,WebFetch" } else { "" };
                     command.arg(format!("--tools={tools}"));
                     if web {
@@ -665,12 +688,14 @@ pub fn run_turn(
                     command.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
                     if crate::memory::design().tools {
                         let (me, args) = &memory.server;
-                        let config =
-                            json!({"mcpServers": {"memory": {"command": me, "args": args}}});
-                        command.arg(format!("--mcp-config={config}"));
+                        servers.insert("memory".into(), json!({"command": me, "args": args}));
                         allowed.extend(["mcp__memory__remember", "mcp__memory__search_memory"]);
                     }
                     rule.push_str(&memory.snapshot);
+                }
+                if !servers.is_empty() {
+                    let config = json!({ "mcpServers": servers });
+                    command.arg(format!("--mcp-config={config}"));
                 }
                 if !allowed.is_empty() {
                     command.arg(format!("--allowedTools={}", allowed.join(",")));
@@ -714,6 +739,7 @@ pub fn run_turn(
                     choice,
                     workspace.as_os_str().is_empty(),
                     memory.as_ref(),
+                    None,
                 ));
                 command.arg(text);
             }
@@ -980,11 +1006,35 @@ pub fn smallest_model(agent: Agent, chat_model: &str) -> String {
     }
 }
 
+/// Whether agents work through Gerb's own tools instead of their built-in
+/// ones. Being tried: `GERB_OWN_TOOLS=1` turns it on.
+fn own_tools() -> bool {
+    std::env::var("GERB_OWN_TOOLS").is_ok_and(|v| v == "1")
+}
+
+/// The Gerb to run as a tool server: `GERB_EXE` in tests, else this one.
+fn gerb_exe() -> Option<String> {
+    match std::env::var("GERB_EXE") {
+        Ok(exe) if !exe.is_empty() => Some(exe),
+        _ => std::env::current_exe().ok()?.to_str().map(str::to_string),
+    }
+}
+
 /// Whether a Codex tool server call is one of Gerb's own tools.
 fn is_gerb_tool(name: &Value) -> bool {
     matches!(
         name.as_str(),
-        Some("read_page" | "remember" | "search_memory")
+        Some(
+            "read_page"
+                | "remember"
+                | "search_memory"
+                | "read_file"
+                | "list_dir"
+                | "write_file"
+                | "edit_file"
+                | "run_command"
+                | "web_search"
+        )
     )
 }
 
@@ -1027,7 +1077,17 @@ fn memory_run(
     })
 }
 
-fn codex_options(choice: &Choice, plain: bool, memory: Option<&MemoryRun>) -> Vec<String> {
+/// Gerb's own tool server for one agent: the program and its arguments.
+type Server = (String, Vec<String>);
+
+fn codex_options(
+    choice: &Choice,
+    plain: bool,
+    memory: Option<&MemoryRun>,
+    own: Option<&Server>,
+) -> Vec<String> {
+    // Codex features turned off for this run, added at the end.
+    let mut args_disable: Vec<&str> = Vec::new();
     let mut args: Vec<String> = Vec::new();
     let mut c = |value: String| {
         args.push("-c".into());
@@ -1057,7 +1117,24 @@ fn codex_options(choice: &Choice, plain: bool, memory: Option<&MemoryRun>) -> Ve
     } else {
         String::new()
     };
-    if web {
+    if let Some((me, args)) = own {
+        // Gerb's own tools in place of Codex's shell: every read, edit,
+        // command and search runs through Gerb's code, and changes and
+        // commands ask you first through Gerb.
+        let quote = |s: &str| serde_json::to_string(s).unwrap_or_default();
+        for feature in ["shell_tool", "unified_exec", "view_image"] {
+            args_disable.push(feature);
+        }
+        c(format!("mcp_servers.gerb.command={}", quote(me)));
+        let list: Vec<String> = args.iter().map(|a| quote(a)).collect();
+        c(format!("mcp_servers.gerb.args=[{}]", list.join(",")));
+        // Gerb's server asks you itself, so Codex needn't.
+        c("mcp_servers.gerb.default_tools_approval_mode=\"approve\"".into());
+        if web {
+            rule.push_str(SOURCES_RULE);
+        }
+        rule.push_str(GERB_TOOLS_RULE);
+    } else if web {
         // Codex's commands have no internet, so pages are opened with
         // Gerb's own reader, run as a tool server.
         let reader = std::env::current_exe()
@@ -1094,12 +1171,17 @@ fn codex_options(choice: &Choice, plain: bool, memory: Option<&MemoryRun>) -> Ve
     // Codex's plugins (browser, computer use, documents and the like) and
     // image making add about 10k tokens to every request, and Gerb shows
     // none of them.
-    for feature in CODEX_OFF {
+    for feature in CODEX_OFF.iter().chain(&args_disable) {
         args.push("--disable".into());
         args.push(feature.to_string());
     }
     args
 }
+
+/// Told to an agent working through Gerb's own tools.
+const GERB_TOOLS_RULE: &str = " Work through the gerb tools: read_file and list_dir to look, \
+edit_file for small changes and write_file for new files, run_command for commands, and \
+web_search and read_page for the web. Changes and commands ask the person first.";
 
 /// A chat's Claude Code, kept running between its messages.
 struct Live {
@@ -1607,6 +1689,10 @@ fn reader_rule() -> Option<String> {
 /// Claude Code's tools under the names Gerb's cards and approvals know.
 fn gerb_tool(name: &str, input: &Value) -> (String, Value) {
     let path = |key: &str| input[key].as_str().unwrap_or("").to_string();
+    // Gerb's own tools, called through its tool server, already are.
+    if let Some(own) = name.strip_prefix("mcp__gerb__") {
+        return (own.to_string(), input.clone());
+    }
     match name {
         "Bash" => ("run_command".into(), json!({"command": path("command")})),
         "Read" => ("read_file".into(), json!({"path": path("file_path")})),
@@ -2589,6 +2675,9 @@ struct AppLive {
     rx: std::sync::mpsc::Receiver<Value>,
     next_id: u64,
     used: std::time::Instant,
+    /// Approvals Gerb's own tool server asks for, when Codex works through
+    /// it, each with the connection to answer on.
+    asks: Option<std::sync::mpsc::Receiver<(Value, UnixStream)>>,
 }
 
 static APPS: std::sync::Mutex<Vec<AppLive>> = std::sync::Mutex::new(Vec::new());
@@ -2662,10 +2751,55 @@ fn start_app(
     session: Option<&str>,
     sig: String,
 ) -> Result<AppLive, String> {
+    // Gerb's own tools, with a socket for their approvals.
+    let mut asks = None;
+    let own = if own_tools() {
+        let socket =
+            std::env::temp_dir().join(format!("gerb-{}-{}.sock", std::process::id(), now()));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).map_err(|e| e.to_string())?;
+        let (tell, heard) = channel::<(Value, UnixStream)>();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut line = String::new();
+                if BufReader::new(&stream).read_line(&mut line).is_ok() {
+                    let question = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    if tell.send((question, stream)).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        asks = Some(heard);
+        let workspace = if sandbox == "read-only" {
+            String::new()
+        } else {
+            folder.display().to_string()
+        };
+        let web = tools::WEB_SEARCH_ON.load(Ordering::Relaxed) && !choice.read_only;
+        gerb_exe().map(|me| {
+            (
+                me,
+                vec![
+                    "--tools".to_string(),
+                    workspace,
+                    if web { "1" } else { "0" }.to_string(),
+                    socket.display().to_string(),
+                ],
+            )
+        })
+    } else {
+        None
+    };
     let mut child = Command::new(program)
         .current_dir(folder)
         .arg("app-server")
-        .args(codex_options(choice, sandbox == "read-only", memory))
+        .args(codex_options(
+            choice,
+            sandbox == "read-only",
+            memory,
+            own.as_ref(),
+        ))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -2691,6 +2825,7 @@ fn start_app(
         rx,
         next_id: 0,
         used: std::time::Instant::now(),
+        asks,
     };
     let hello = app.request(
         "initialize",
@@ -2736,7 +2871,7 @@ fn codex_kept_turn(
     let sig = format!(
         "{model}|{}|{sandbox}|{}",
         // Without the memory snapshot: a new note doesn't restart the chat.
-        codex_options(choice, sandbox == "read-only", None).join(" "),
+        codex_options(choice, sandbox == "read-only", None, None).join(" "),
         folder.display()
     );
     let found = APPS.lock().ok().and_then(|mut apps| {
@@ -2825,6 +2960,11 @@ fn codex_kept_turn(
                     turn.blocks.push((Role::User, Block::Text(words)));
                 }
             }
+        }
+        // Gerb's own tools asking to change something or run a command.
+        while let Some((question, mut stream)) = app.asks.as_ref().and_then(|a| a.try_recv().ok()) {
+            let allow = approve(folder, &question, host);
+            let _ = writeln!(stream, "{}", if allow { "allow" } else { "deny" });
         }
         let message = match app.rx.recv_timeout(Duration::from_millis(200)) {
             Ok(message) => message,

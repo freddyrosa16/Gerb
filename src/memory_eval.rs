@@ -547,3 +547,108 @@ fn memory_eval() {
         );
     }
 }
+
+/// Gerb's own tools against Claude Code's built-in ones, on three small
+/// coding tasks. Run by hand after `scripts/check.sh`:
+/// GERB_EVAL_MODEL=claude:claude-fable-5-2 cargo test --release own_tools_eval -- --ignored --nocapture
+#[test]
+#[ignore]
+fn own_tools_eval() {
+    struct Yes(Record);
+    impl Host for Yes {
+        fn emit(&mut self, event: Event) {
+            self.0.emit(event);
+        }
+        fn approve(&mut self, _ask: &crate::tools::Ask) -> bool {
+            true
+        }
+    }
+    let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/staging/Gerb.app/Contents/MacOS/Gerb");
+    assert!(exe.is_file(), "run scripts/check.sh first");
+    std::env::set_var("GERB_EXE", &exe);
+    std::env::set_var("GERB_MEMORY", "off");
+    let (agent, name) = model(false);
+    let agent = agent.expect("a Claude or ChatGPT model");
+    type Check = fn(&Path, &str) -> bool;
+    let tasks: [(&str, Check); 3] = [
+        (
+            "What does add(2, 3) return with the code in calc.py as it is? Read the file. Reply with just the number.",
+            |_, r| r.contains("-1"),
+        ),
+        (
+            "Fix the bug in add() in calc.py so it adds, then run python3 -c 'import calc; print(calc.add(2, 3))' to check. Reply with what it printed.",
+            |dir, r| {
+                r.contains('5')
+                    && std::fs::read_to_string(dir.join("calc.py")).is_ok_and(|c| c.contains("a + b"))
+            },
+        ),
+        (
+            "How many lines does data.txt have? Count them with a command, and reply with just the number.",
+            |_, r| r.contains("37"),
+        ),
+    ];
+    for own in [false, true] {
+        std::env::set_var("GERB_OWN_TOOLS", if own { "1" } else { "0" });
+        let (mut passed, mut tokens) = (0, 0);
+        for (i, (task, check)) in tasks.iter().enumerate() {
+            let dir = std::env::temp_dir().join(format!("gerb-own-{own}-{i}"));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("calc.py"), "def add(a, b):\n    return a - b\n").unwrap();
+            let lines: String = (0..37).map(|n| format!("row {n}\n")).collect();
+            std::fs::write(dir.join("data.txt"), lines).unwrap();
+            let mut host = Yes(Record::default());
+            let result = cli::run_turn(
+                agent,
+                &name,
+                &Choice {
+                    effort: Some("medium".into()),
+                    ..Default::default()
+                },
+                &dir,
+                task,
+                &mut None,
+                &mut Vec::new(),
+                &mut host,
+                &AtomicBool::new(false),
+                // As a chat in Gerb runs it: kept running.
+                &mut Fork {
+                    chat: Some(7_000 + i as u64),
+                    ..Default::default()
+                },
+            );
+            let reply = host.0.text.trim().to_string();
+            let ok = result.is_ok() && check(&dir, &reply);
+            passed += ok as usize;
+            let used = host.0.spent.input + host.0.spent.output;
+            tokens += used;
+            println!(
+                "{} | task {} | {} | {used} tokens | tools {:?} | {}",
+                if own {
+                    "Gerb's tools"
+                } else {
+                    "built-in tools"
+                },
+                i + 1,
+                if ok { "PASS" } else { "FAIL" },
+                host.0.tools,
+                reply
+                    .replace('\n', " ")
+                    .chars()
+                    .take(60)
+                    .collect::<String>()
+            );
+            cli::close_all();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        println!(
+            "TOTAL {}: {passed}/3, {tokens} tokens",
+            if own {
+                "Gerb's tools"
+            } else {
+                "built-in tools"
+            }
+        );
+    }
+}

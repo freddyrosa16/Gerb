@@ -54,6 +54,13 @@ fn main() {
             tools::serve_reader();
         }
     }
+    // `Gerb --tools <folder> <web>` is Gerb's own tools as a tool server.
+    if let [_, flag, folder, web, rest @ ..] = args.as_slice() {
+        if flag == "--tools" {
+            let socket = rest.first().map(std::path::Path::new);
+            tools::serve_tools(std::path::Path::new(folder), web == "1", socket);
+        }
+    }
     // `Gerb --memory <chat> <folder> <notes>` is Gerb Memory as a tool server.
     if let [_, flag, chat, folder, notes] = args.as_slice() {
         if flag == "--memory" {

@@ -194,6 +194,8 @@ pub fn needs_approval(name: &str) -> bool {
 
 /// A short line for the transcript and the approval dialog.
 pub fn describe(name: &str, input: &Value) -> String {
+    // Gerb's own tools, when an agent calls them through Gerb's server.
+    let name = name.strip_prefix("mcp__gerb__").unwrap_or(name);
     let arg = |key: &str| input[key].as_str().unwrap_or("?").to_string();
     match name {
         "read_file" => format!("Read {}", arg("path")),
@@ -723,6 +725,94 @@ pub fn serve_reader() -> ! {
         let _ = out.flush();
     }
     std::process::exit(0);
+}
+
+/// `Gerb --tools <folder> <web>`: Gerb's own tools as a tool server, so
+/// Claude Code works through Gerb's code instead of its built-in tools:
+/// the same reading, editing, commands and web tools local models have.
+/// `web` is 1 when the web tools are on. With `socket`, a change or a
+/// command first asks Gerb there, as Claude Code's approval hook does;
+/// without it (Claude Code), the hook asks before the call reaches here.
+pub fn serve_tools(folder: &Path, web: bool, socket: Option<&Path>) -> ! {
+    use std::io::{BufRead, Write};
+    WEB_SEARCH_ON.store(web, Ordering::Relaxed);
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    for line in stdin.lock().lines().map_while(Result::ok) {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(id) = message.get("id").cloned() else {
+            continue;
+        };
+        let answer = match message["method"].as_str().unwrap_or("") {
+            "initialize" => json!({
+                "protocolVersion": message["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "gerb", "version": env!("CARGO_PKG_VERSION")},
+            }),
+            "tools/list" => {
+                let tools: Vec<Value> = specs()
+                    .into_iter()
+                    .filter(|s| match s.name {
+                        "web_search" | "read_page" => web,
+                        _ => !folder.as_os_str().is_empty(),
+                    })
+                    .map(|s| {
+                        json!({"name": s.name, "description": s.description,
+                               "inputSchema": s.schema,
+                               "annotations": {"readOnlyHint": !needs_approval(s.name)}})
+                    })
+                    .collect();
+                json!({ "tools": tools })
+            }
+            "tools/call" => {
+                let name = message["params"]["name"].as_str().unwrap_or("");
+                let args = &message["params"]["arguments"];
+                let refused = socket
+                    .filter(|_| needs_approval(name))
+                    .and_then(|socket| ask_gerb(socket, name, args).err());
+                let (text, failed) = match refused {
+                    Some(why) => (why, true),
+                    None => match execute_until(folder, name, args, &AtomicBool::new(false)) {
+                        Ok(output) => (output, false),
+                        Err(problem) => (problem, true),
+                    },
+                };
+                json!({"content": [{"type": "text", "text": text}], "isError": failed})
+            }
+            _ => json!({}),
+        };
+        let _ = writeln!(
+            out,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": id, "result": answer})
+        );
+        let _ = out.flush();
+    }
+    std::process::exit(0);
+}
+
+/// Asks Gerb whether a tool call may run, the way the approval hook does.
+fn ask_gerb(socket: &Path, name: &str, args: &Value) -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    let question = json!({"tool_name": format!("mcp__gerb__{name}"), "tool_input": args});
+    let answer = std::os::unix::net::UnixStream::connect(socket)
+        .and_then(|mut stream| {
+            writeln!(stream, "{question}")?;
+            let mut answer = String::new();
+            std::io::BufReader::new(stream).read_line(&mut answer)?;
+            Ok(answer.trim().to_string())
+        })
+        .map_err(|e| format!("Gerb couldn't ask you: {e}"))?;
+    if answer == "allow" {
+        Ok(())
+    } else {
+        Err(answer
+            .strip_prefix("deny:")
+            .unwrap_or("Denied in Gerb.")
+            .to_string())
+    }
 }
 
 /// The reader server's answer to one request.
