@@ -58,13 +58,12 @@ svg { width: 1em; fill: none; stroke: currentColor; stroke-width: 1.5 }
   --paper: black;
   --text: #f4f1ea;
   --soft: #a29c94;
-  --dot: #0e0e0e;
   color: var(--text);
-  background: radial-gradient(var(--dot) .8px, transparent 1px) center / 24px 24px var(--paper);
+  background: var(--paper);
   height: 100dvh; min-height: 510px; position: relative; overflow: hidden;
   transition: background-color .35s, color .35s;
 }
-#home.light { --paper: #faf9f6; --text: #201e1b; --soft: #716b65; --dot: #dfddd5 }
+#home.light { --paper: #faf9f6; --text: #201e1b; --soft: #716b65 }
 header, nav, .logo, .tools, .github, .actions, .actions > :is(a,button), .version { display: flex; align-items: center }
 header {
   position: relative; z-index: 3; justify-content: space-between;
