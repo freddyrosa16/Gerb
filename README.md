@@ -130,11 +130,14 @@ another account.
 
 Talk it over, the button next to the "+", has a second Claude or ChatGPT
 model work on your message with the one you picked; click it to pick which.
-The model you picked answers and does the work; the other checks the answer
-and the files and pushes back. Each turn looks things up and cites its
-sources, and starts with "I agree." or "I disagree.". They take turns until
-one agrees, for at most six turns, since every turn uses your plan, and the
-chat says who won and the fact that settled it. They work one at a time in
+The model you picked answers and does the work; the other checks it rather
+than redoing it, looking up only what it doubts, and agrees or gives at most
+three points with sources. If it disagrees, the first answers those points,
+and the other has a last word: four turns at most, and it stops as soon as
+they agree. The chat says who won and the fact that settled it. Research on
+model debates found the useful work happens in the first rounds, and on
+three test questions this used 78% fewer tokens than the earlier six-turn
+debate, with every answer still right. They work one at a time in
 the real folder, so approvals and checkpoints work as usual, and Stop ends
 it at any turn.
 

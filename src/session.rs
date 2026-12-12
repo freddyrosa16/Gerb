@@ -359,7 +359,7 @@ pub fn spawn(mut workspace: PathBuf, saved: Vec<Saved>, file: Option<PathBuf>) -
                     let mut loser = String::new();
                     let mut reason = String::new();
                     let mut turns = 0;
-                    for turn in 0..crate::discuss::MOST_TURNS {
+                    for turn in 0..crate::discuss::most_turns() {
                         if cancel_flag.load(Ordering::Relaxed) {
                             result = Err("Stopped.".to_string());
                             break;
@@ -384,8 +384,7 @@ pub fn spawn(mut workspace: PathBuf, saved: Vec<Saved>, file: Option<PathBuf>) -
                         let (asked, kept) = if turn == 0 {
                             (crate::discuss::opening(&text, &other.name), text.clone())
                         } else {
-                            let last = turn + 1 == crate::discuss::MOST_TURNS;
-                            let asked = crate::discuss::review_prompt(&other.name, last, turn == 1);
+                            let asked = crate::discuss::turn_prompt(&other.name, turn);
                             let kept = crate::discuss::kept(&lane.name, &asked);
                             (asked, kept)
                         };
@@ -414,18 +413,19 @@ pub fn spawn(mut workspace: PathBuf, saved: Vec<Saved>, file: Option<PathBuf>) -
                             (chat, &outbox),
                         );
                         turns = turn + 1;
-                        // The turn's first words say whether it agrees.
+                        // The turn's words say whether it agrees.
                         let reply = saved.messages[from..]
                             .iter()
                             .filter(|m| m.role == agent::Role::Assistant)
                             .flat_map(|m| m.blocks.iter())
-                            .find_map(|b| match b {
+                            .filter_map(|b| match b {
                                 agent::Block::Text(words) if !words.trim().is_empty() => {
-                                    Some(words.clone())
+                                    Some(words.as_str())
                                 }
                                 _ => None,
                             })
-                            .unwrap_or_default();
+                            .collect::<Vec<_>>()
+                            .join("\n");
                         write(&order, &chats);
                         if result.is_err() {
                             break;

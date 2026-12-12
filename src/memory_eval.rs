@@ -799,3 +799,135 @@ fn switch_eval() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Talk it over, the earlier long style against the leaner one, on the
+/// same questions: turns, tokens and whether the final answer is right.
+/// Mirrors the session's loop: each model keeps running and is told what
+/// the other said since its last turn. Run by hand:
+/// GERB_EVAL_MODEL=claude:claude-fable-5-2 GERB_EVAL_OTHER=codex:gpt-6.2-astra cargo test --release debate_eval -- --ignored --nocapture
+#[test]
+#[ignore]
+fn debate_eval() {
+    let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/staging/Gerb.app/Contents/MacOS/Gerb");
+    std::env::set_var("GERB_EXE", &exe);
+    std::env::set_var("GERB_MEMORY", "off");
+    type Right = fn(&str) -> bool;
+    let questions: [(&str, Right); 3] = [
+        (
+            "Which is bigger in area: Alaska, or Texas, California and Montana combined? Say which, with the numbers.",
+            |r| {
+                let r = r.to_lowercase();
+                let last = r.rsplit("alaska").next().unwrap_or("");
+                r.contains("alaska") && !last.contains("combined are bigger") && !r.contains("combined is bigger")
+            },
+        ),
+        (
+            "In which year did the iPhone first go on sale in Japan?",
+            |r| r.contains("2008"),
+        ),
+        (
+            "For someone aiming at a first backend job in 2027, should they learn Go or Rust first? Pick one.",
+            |_| true,
+        ),
+    ];
+    let only = std::env::var("GERB_EVAL_ONLY").ok();
+    let styles: Vec<&str> = match std::env::var("GERB_EVAL_STYLE").as_deref() {
+        Ok("old") => vec!["old"],
+        Ok("new") => vec!["new"],
+        _ => vec!["old", "new"],
+    };
+    let lanes = [model(false), model(true)];
+    for style in styles {
+        std::env::set_var("GERB_DEBATE", style);
+        let (mut total, mut right) = (0u64, 0);
+        for (q, (question, check)) in questions.iter().enumerate() {
+            if only.as_deref().is_some_and(|o| !question.contains(o)) {
+                continue;
+            }
+            let mut messages: Vec<crate::agent::Message> = Vec::new();
+            let mut seen = [0usize; 2];
+            let mut sessions: [Option<String>; 2] = [None, None];
+            let (mut tokens, mut turns, mut agreed) = (0u64, 0, false);
+            let mut last = String::new();
+            for turn in 0..crate::discuss::most_turns() {
+                let me = turn % 2;
+                let (agent, name) = (&lanes[me].0, &lanes[me].1);
+                let other = &lanes[1 - me].1;
+                let asked = if turn == 0 {
+                    crate::discuss::opening(question, other)
+                } else {
+                    crate::discuss::turn_prompt(other, turn)
+                };
+                let missed = &messages[seen[me]..];
+                let prompt = if crate::handoff::turns(missed) == 0 {
+                    asked.clone()
+                } else {
+                    crate::handoff::brief(missed, &asked)
+                };
+                let mut record = Record::default();
+                let mut mine = Vec::new();
+                let _ = cli::run_turn(
+                    agent.expect("a plan model"),
+                    name,
+                    &Choice {
+                        effort: Some("medium".into()),
+                        time_limit: Some(crate::discuss::TURN_TIME),
+                        ..Default::default()
+                    },
+                    Path::new(""),
+                    &prompt,
+                    &mut sessions[me],
+                    &mut mine,
+                    &mut record,
+                    &AtomicBool::new(false),
+                    &mut Fork {
+                        chat: Some(9_700 + q as u64 * 10 + me as u64),
+                        ..Default::default()
+                    },
+                );
+                // The chat keeps Gerb's short prompt, as the session does.
+                if let Some(first) = mine.first_mut() {
+                    *first = crate::agent::Message::user_text(&crate::discuss::kept(name, &asked));
+                }
+                messages.extend(mine);
+                seen[me] = messages.len();
+                tokens += record.spent.input + record.spent.output;
+                turns = turn + 1;
+                last = record.text.trim().to_string();
+                println!(
+                    "    turn {turn}: {} tokens",
+                    record.spent.input + record.spent.output
+                );
+                if turn > 0 && crate::discuss::agreed(&last) {
+                    agreed = true;
+                    break;
+                }
+            }
+            cli::close_all();
+            let ok = check(&messages_text(&messages));
+            total += tokens;
+            right += ok as usize;
+            println!(
+                "{style} | q{} | {turns} turns | {tokens} tokens | agreed {agreed} | right {ok} | {}",
+                q + 1,
+                last.replace('\n', " ").chars().take(100).collect::<String>()
+            );
+        }
+        println!("TOTAL {style}: {total} tokens, {right} right");
+    }
+}
+
+/// The replies of a talk, as one text, to check its answer.
+fn messages_text(messages: &[crate::agent::Message]) -> String {
+    messages
+        .iter()
+        .filter(|m| m.role == crate::agent::Role::Assistant)
+        .flat_map(|m| &m.blocks)
+        .filter_map(|b| match b {
+            crate::agent::Block::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}

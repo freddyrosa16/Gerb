@@ -4,10 +4,29 @@
 //! or the turns run out. They work one at a time in the real folder, so
 //! approvals and checkpoints work as in any turn.
 
-/// The most turns in one discussion, counting the first answer: an answer
-/// and five rounds of pushback, so a real disagreement can play out, and
-/// no more, since every turn uses the person's plan.
-pub const MOST_TURNS: usize = 6;
+/// The most turns in one discussion, counting the first answer: an answer,
+/// a check, a reply to the check, and a last word. Research on model
+/// debates finds the useful work happens in the first rounds and later
+/// ones mostly add cost ("Debate or Vote", NeurIPS 2025, and the
+/// early-stopping work after it), so Gerb stops at four, and sooner as
+/// soon as they agree.
+pub const MOST_TURNS: usize = 4;
+
+/// The earlier, longer debate (six turns, every turn researching again,
+/// the first check arguing the other side), kept only to measure the new
+/// one against: `GERB_DEBATE=old`.
+pub fn old_style() -> bool {
+    std::env::var("GERB_DEBATE").is_ok_and(|v| v == "old")
+}
+
+/// The most turns, in the style in use.
+pub fn most_turns() -> usize {
+    if old_style() {
+        6
+    } else {
+        MOST_TURNS
+    }
+}
 
 /// The longest one turn of a debate may take, researching included.
 pub const TURN_TIME: std::time::Duration = std::time::Duration::from_secs(600);
@@ -16,8 +35,42 @@ pub const TURN_TIME: std::time::Duration = std::time::Duration::from_secs(600);
 /// the mark, the model's name, a new line, then the words.
 pub const MARK: &str = "\u{2063}gerb-discuss\u{2063}";
 
-/// What Gerb asks the model whose turn it is, after the first answer.
-pub fn review_prompt(other: &str, last_turn: bool, first_reply: bool) -> String {
+/// What Gerb asks the model whose turn it is, after the first answer:
+/// turn 1 checks the answer, turn 2 answers the check's points, turn 3
+/// gives the last word. Each is short and looks up only what is in
+/// doubt, so a talk costs a little more than one answer, not several.
+pub fn turn_prompt(other: &str, turn: usize) -> String {
+    if old_style() {
+        let last = turn + 1 == most_turns();
+        return review_prompt(other, last, turn == 1);
+    }
+    match turn {
+        1 => format!(
+            "{other} answered the request above. Check its answer; don't redo the whole \
+             task. Verify the claims the answer depends on, and look something up only \
+             when you doubt a claim or it isn't backed, opening two pages at most. Start your reply with \"I \
+             agree.\" on its own when the answer holds (small additions don't count), \
+             then say in one line why. Otherwise start with \"I disagree.\" and give at \
+             most three numbered points, each a concrete fact with its source as a link, \
+             and what the answer should say instead. Keep it short."
+        ),
+        2 => format!(
+            "{other} checked your answer; its points are above. Answer only those \
+             points. Start with \"I agree.\" if its points are right and give the \
+             corrected answer for the person. If you still disagree, start with \"I \
+             disagree.\", answer each point with one fact and its source, and give your \
+             final answer. Look up only what the points need, two pages at most. Keep it short."
+        ),
+        _ => format!(
+            "{other} answered your points above. This is the last turn. Start with \"I \
+             agree.\" if its answer now holds, or \"I disagree.\" if not, say why in a \
+             line or two, and end with the final answer for the person."
+        ),
+    }
+}
+
+/// The earlier style's prompt after the first answer.
+fn review_prompt(other: &str, last_turn: bool, first_reply: bool) -> String {
     let close = if last_turn {
         " This is the last turn, so end with your final answer for the person."
     } else {
@@ -51,6 +104,12 @@ pub fn review_prompt(other: &str, last_turn: bool, first_reply: bool) -> String 
 
 /// Added to the first answer of a discussion: it opens a debate on facts.
 pub fn opening(request: &str, other: &str) -> String {
+    if !old_style() {
+        return format!(
+            "{request}\n\n({other} will check your answer. Back the facts it rests \
+             on with sources as links, opening only the pages you need.)"
+        );
+    }
     format!(
         "{request}\n\n(You answer first; {other} will check your answer and may push \
          back. Look things up before you answer, search the web and open the pages or \
@@ -298,17 +357,44 @@ fn shorten(text: &str) -> String {
 }
 
 pub fn agreed(reply: &str) -> bool {
-    let start = reply
-        .trim_start()
-        .trim_start_matches(|c: char| !c.is_alphanumeric())
-        .to_uppercase();
-    let start = start.strip_prefix("I ").unwrap_or(&start);
-    start.starts_with("AGREED") || start.starts_with("AGREE.") || start.starts_with("AGREE,")
+    // The first line that takes a side decides: a model may first say
+    // what it is about to check ("I'll verify the dates...").
+    reply
+        .lines()
+        .map(|line| {
+            line.trim_start()
+                .trim_start_matches(|c: char| !c.is_alphanumeric())
+                .to_uppercase()
+        })
+        .find_map(|line| {
+            let line = line.strip_prefix("I ").unwrap_or(&line).to_string();
+            if line.starts_with("DISAGREE") {
+                Some(false)
+            } else if line.starts_with("AGREED")
+                || line.starts_with("AGREE.")
+                || line.starts_with("AGREE,")
+                || line == "AGREE"
+            {
+                Some(true)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_side_taken_after_a_preamble_still_counts() {
+        assert!(agreed(
+            "I’ll check the dates on Apple's site.\n\nI agree.\nIt was 2008."
+        ));
+        assert!(!agreed("I’ll check.\nI disagree.\n1. It was 2009."));
+        assert!(!agreed("I'll look at it."));
+    }
 
     #[test]
     fn a_long_change_is_cut_at_a_line_and_says_how_much() {
@@ -422,5 +508,9 @@ mod tests {
         assert!(review_prompt("Sonnet 5.5", true, false).contains("last turn"));
         assert!(review_prompt("Sonnet 5.5", false, true).contains("did not pick"));
         assert!(!review_prompt("Sonnet 5.5", false, false).contains("last turn"));
+        // The leaner talk: a check, a reply to its points, a last word.
+        assert!(turn_prompt("Astra", 1).contains("don't redo the whole"));
+        assert!(turn_prompt("Astra", 2).contains("Answer only those"));
+        assert!(turn_prompt("Astra", 3).contains("last turn"));
     }
 }
