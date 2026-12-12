@@ -303,6 +303,7 @@ pub fn spawn(mut workspace: PathBuf, saved: Vec<Saved>, file: Option<PathBuf>) -
                     title,
                     lanes,
                 } => {
+                    crate::memory::note_said(chat, &text);
                     order.retain(|&id| id != chat);
                     order.insert(0, chat);
                     let saved = chats.entry(chat).or_insert_with(|| Saved {
@@ -720,8 +721,12 @@ fn own_turn(
         return result;
     }
     saved.messages.push(Message::user_text(text));
-    // An empty path means the chat has no folder.
-    let system = system_prompt(workspace, effort);
+    // An empty path means the chat has no folder. Local models get Gerb
+    // Memory's notes too, but no tools to save new ones.
+    let mut system = system_prompt(workspace, effort);
+    if crate::memory::on() {
+        system.push_str(&crate::memory::for_chat(workspace));
+    }
     // Slash commands always go to the stand-in: they are exact, instant,
     // and need no model.
     let model: Box<dyn Model> = match model {
@@ -797,6 +802,8 @@ fn plan_turn(
     if which != cli::Agent::Claude || turns > 0 {
         fork.at = None;
     }
+    // What the person said, for the memory server to check a note's quote.
+    crate::memory::note_said(chat, kept);
     let asked_at = saved.messages.len();
     let result = cli::run_turn(
         which,

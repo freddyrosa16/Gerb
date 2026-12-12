@@ -209,6 +209,11 @@ pub fn describe(name: &str, input: &Value) -> String {
         },
         "web_search" | "WebSearch" => format!("{SEARCH_PREFIX}{}", arg("query")),
         "WebFetch" | "read_page" => format!("{FETCH_PREFIX}{}", arg("url")),
+        // Gerb Memory, from Claude Code or Codex.
+        "remember" | "mcp__memory__remember" => format!("Remember: {}", arg("note")),
+        "search_memory" | "mcp__memory__search_memory" => {
+            format!("Search memory for {}", arg("query"))
+        }
         // Claude Code's own search tools, under their own names.
         "Grep" => format!("Search the files for {}", arg("pattern")),
         "Glob" => format!("Find files named {}", arg("pattern")),

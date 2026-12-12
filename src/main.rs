@@ -13,6 +13,9 @@ mod icons;
 mod lane;
 mod limits;
 mod markdown;
+mod memory;
+#[cfg(test)]
+mod memory_eval;
 mod notify;
 mod ollama;
 mod orb;
@@ -48,6 +51,16 @@ fn main() {
     if let [_, flag] = args.as_slice() {
         if flag == "--reader" {
             tools::serve_reader();
+        }
+    }
+    // `Gerb --memory <chat> <folder> <notes>` is Gerb Memory as a tool server.
+    if let [_, flag, chat, folder, notes] = args.as_slice() {
+        if flag == "--memory" {
+            memory::serve(
+                chat.parse().unwrap_or(0),
+                std::path::Path::new(folder),
+                std::path::Path::new(notes),
+            );
         }
     }
     if let [_, flag, url] = args.as_slice() {

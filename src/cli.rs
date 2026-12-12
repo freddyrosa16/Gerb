@@ -634,26 +634,47 @@ pub fn run_turn(
                 // A chat with no folder is a plain conversation, as in the
                 // Claude app: no file tools, no commands, the web if on.
                 let plain = workspace.as_os_str().is_empty() && !choice.read_only;
+                let mut allowed: Vec<&str> = Vec::new();
+                let mut rule = String::new();
                 if plain {
                     let tools = if web { "WebSearch,WebFetch" } else { "" };
                     command.arg(format!("--tools={tools}"));
                     if web {
-                        command.arg("--allowedTools=WebSearch,WebFetch");
+                        allowed.extend(["WebSearch", "WebFetch"]);
                     }
-                    let sources = if web { SOURCES_RULE } else { "" };
-                    command.arg(format!("--append-system-prompt={PLAIN_CHAT}{sources}"));
+                    rule.push_str(PLAIN_CHAT);
+                    if web {
+                        rule.push_str(SOURCES_RULE);
+                    }
                 } else {
                     if web {
-                        command.arg("--allowedTools=WebSearch");
-                        let reader = reader_rule().unwrap_or_default();
-                        command.arg(format!("--append-system-prompt={SOURCES_RULE}{reader}"));
+                        allowed.push("WebSearch");
+                        rule.push_str(SOURCES_RULE);
+                        rule.push_str(&reader_rule().unwrap_or_default());
                     }
                     command.arg(format!("--tools={}", claude_tools(choice.read_only, web)));
                 }
                 // The person's claude.ai connectors (mail, docs, drive...) join
                 // mid-turn and add about 65k tokens to every later request.
-                // Gerb shows none of them, so it loads no MCP servers at all.
+                // Gerb shows none of them, so it loads no MCP servers but its
+                // own memory.
                 command.arg("--strict-mcp-config");
+                if let Some(memory) = memory_run(fork.chat, workspace, choice) {
+                    // One memory for every model: Claude Code's own is off,
+                    // and Gerb's comes in through its snapshot and tools.
+                    command.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+                    let (me, args) = &memory.server;
+                    let config = json!({"mcpServers": {"memory": {"command": me, "args": args}}});
+                    command.arg(format!("--mcp-config={config}"));
+                    allowed.extend(["mcp__memory__remember", "mcp__memory__search_memory"]);
+                    rule.push_str(&memory.snapshot);
+                }
+                if !allowed.is_empty() {
+                    command.arg(format!("--allowedTools={}", allowed.join(",")));
+                }
+                if !rule.is_empty() {
+                    command.arg(format!("--append-system-prompt={rule}"));
+                }
                 // Attached files are copied to Gerb's own folder; Claude Code
                 // reads outside the chat's folder only where it is told it may.
                 let attached = crate::attach::dir();
@@ -685,7 +706,12 @@ pub fn run_turn(
                         sandbox,
                     ])
                     .args(["--model", model]);
-                command.args(codex_options(choice, workspace.as_os_str().is_empty()));
+                let memory = memory_run(fork.chat, workspace, choice);
+                command.args(codex_options(
+                    choice,
+                    workspace.as_os_str().is_empty(),
+                    memory.as_ref(),
+                ));
                 command.arg(text);
             }
         }
@@ -891,7 +917,49 @@ create or change files, and don't run commands. ";
 
 /// Codex's settings for a turn, the same for `exec` and the app server.
 /// `plain` for a chat with no folder.
-fn codex_options(choice: &Choice, plain: bool) -> Vec<String> {
+/// Whether a Codex tool server call is one of Gerb's own tools.
+fn is_gerb_tool(name: &Value) -> bool {
+    matches!(
+        name.as_str(),
+        Some("read_page" | "remember" | "search_memory")
+    )
+}
+
+/// Gerb Memory for one chat's agent: the snapshot it starts with, and how
+/// to start the memory tool server. None when memory is off, or for checks
+/// and reviewers, which read but don't learn.
+pub struct MemoryRun {
+    snapshot: String,
+    server: (String, Vec<String>),
+}
+
+fn memory_run(chat: Option<u64>, workspace: &Path, choice: &Choice) -> Option<MemoryRun> {
+    if !crate::memory::on() || choice.read_only || choice.budget.is_some() {
+        return None;
+    }
+    // `GERB_EXE` names the Gerb to run as the server when this isn't Gerb
+    // itself, as in the memory tests.
+    let me = match std::env::var("GERB_EXE") {
+        Ok(exe) if !exe.is_empty() => exe,
+        _ => std::env::current_exe().ok()?.to_str()?.to_string(),
+    };
+    let chat = chat.unwrap_or(0);
+    let notes = crate::memory::file()?;
+    Some(MemoryRun {
+        snapshot: crate::memory::for_chat(workspace),
+        server: (
+            me,
+            vec![
+                "--memory".into(),
+                chat.to_string(),
+                workspace.display().to_string(),
+                notes.display().to_string(),
+            ],
+        ),
+    })
+}
+
+fn codex_options(choice: &Choice, plain: bool, memory: Option<&MemoryRun>) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     let mut c = |value: String| {
         args.push("-c".into());
@@ -916,9 +984,11 @@ fn codex_options(choice: &Choice, plain: bool) -> Vec<String> {
     let mode = if web { "live" } else { "disabled" };
     c(format!("web_search=\"{mode}\""));
     let plain = plain && !choice.read_only;
-    if plain && !web {
-        c(format!("developer_instructions=\"{PLAIN_CHAT}\""));
-    }
+    let mut rule = if plain {
+        PLAIN_CHAT.to_string()
+    } else {
+        String::new()
+    };
     if web {
         // Codex's commands have no internet, so pages are opened with
         // Gerb's own reader, run as a tool server.
@@ -926,17 +996,30 @@ fn codex_options(choice: &Choice, plain: bool) -> Vec<String> {
             .ok()
             .and_then(|me| me.to_str().map(str::to_string))
             .filter(|me| !me.contains(['"', '\\']));
-        let mut rule = if plain {
-            format!("{PLAIN_CHAT}{SOURCES_RULE}")
-        } else {
-            SOURCES_RULE.to_string()
-        };
+        rule.push_str(SOURCES_RULE);
         if let Some(me) = reader {
             c(format!("mcp_servers.gerb.command=\"{me}\""));
             c("mcp_servers.gerb.args=[\"--reader\"]".into());
             rule.push_str(CODEX_READER_RULE);
         }
-        c(format!("developer_instructions=\"{rule}\""));
+    }
+    if let Some(memory) = memory {
+        let quote = |s: &str| serde_json::to_string(s).unwrap_or_default();
+        let (me, args) = &memory.server;
+        c(format!("mcp_servers.memory.command={}", quote(me)));
+        let args: Vec<String> = args.iter().map(|a| quote(a)).collect();
+        c(format!("mcp_servers.memory.args=[{}]", args.join(",")));
+        // Saving a note is checked by Gerb itself (the person's own
+        // words, no orders, no secrets), so Codex needn't ask.
+        c("mcp_servers.memory.default_tools_approval_mode=\"approve\"".into());
+        rule.push_str(&memory.snapshot);
+    }
+    if !rule.is_empty() {
+        // As a quoted string, which also holds the snapshot's newlines.
+        c(format!(
+            "developer_instructions={}",
+            serde_json::to_string(&rule).unwrap_or_default()
+        ));
     }
     // Codex's plugins (browser, computer use, documents and the like) and
     // image making add about 10k tokens to every request, and Gerb shows
@@ -1818,12 +1901,13 @@ impl Turn {
                 }
                 self.tool_finished(id, output, failed, host);
             }
-            // Pages opened with Gerb's own reader show as page pills.
-            ("item.started", Some("mcp_tool_call")) if item["tool"] == "read_page" => {
-                let url = item["arguments"]["url"].as_str().unwrap_or("");
-                self.tool_started(id, "read_page", json!({ "url": url }), host);
+            // Pages opened with Gerb's own reader show as page pills, and
+            // Gerb Memory's calls as what was remembered or looked up.
+            ("item.started", Some("mcp_tool_call")) if is_gerb_tool(&item["tool"]) => {
+                let name = item["tool"].as_str().unwrap_or("");
+                self.tool_started(id, name, item["arguments"].clone(), host);
             }
-            ("item.completed", Some("mcp_tool_call")) if item["tool"] == "read_page" => {
+            ("item.completed", Some("mcp_tool_call")) if is_gerb_tool(&item["tool"]) => {
                 let result = &item["result"];
                 let mut output: String = result["content"]
                     .as_array()
@@ -2504,13 +2588,14 @@ fn start_app(
     program: &Path,
     (model, choice, sandbox): (&str, &Choice, &str),
     folder: &Path,
+    memory: Option<&MemoryRun>,
     session: Option<&str>,
     sig: String,
 ) -> Result<AppLive, String> {
     let mut child = Command::new(program)
         .current_dir(folder)
         .arg("app-server")
-        .args(codex_options(choice, sandbox == "read-only"))
+        .args(codex_options(choice, sandbox == "read-only", memory))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -2580,7 +2665,8 @@ fn codex_kept_turn(
 ) -> Result<(), String> {
     let sig = format!(
         "{model}|{}|{sandbox}|{}",
-        codex_options(choice, sandbox == "read-only").join(" "),
+        // Without the memory snapshot: a new note doesn't restart the chat.
+        codex_options(choice, sandbox == "read-only", None).join(" "),
         folder.display()
     );
     let found = APPS.lock().ok().and_then(|mut apps| {
@@ -2597,13 +2683,24 @@ fn codex_kept_turn(
     });
     let mut app = match found {
         Some(app) => app,
-        None => start_app(
-            program,
-            (model, choice, sandbox),
-            folder,
-            session.as_deref(),
-            sig,
-        )?,
+        None => {
+            // A chat with no folder runs read-only in Gerb's own folder; its
+            // memory has no project.
+            let workspace = if sandbox == "read-only" {
+                Path::new("")
+            } else {
+                folder
+            };
+            let memory = memory_run(Some(chat), workspace, choice);
+            start_app(
+                program,
+                (model, choice, sandbox),
+                folder,
+                memory.as_ref(),
+                session.as_deref(),
+                sig,
+            )?
+        }
     };
     *session = Some(app.thread.clone());
     messages.push(Message::user_text(text));
