@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gerb — A native AI agent for Mac</title>
+  <meta name="description" content="See Gerb in action and download it for Apple silicon Macs. Work on your files with Claude, ChatGPT, or local models.">
+  <link rel="icon" href="gerb.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="gallery.js" defer></script>
+</head>
+<body>
+  <header>
+    <strong><img src="spark.png" alt="">Gerb</strong>
+    <nav>
+      <button id="install">Installation</button>
+      <a href="https://github.com/freddyrosa16/Gerb" aria-label="GitHub">
+        <img src="github.svg" alt="">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14 14 2M3 2h11v11"/></svg>
+      </a>
+    </nav>
+  </header>
+  <main>
+    <div class="sky" aria-hidden="true">
+      <img src="spark.png" alt="">
+      <img src="spark.png" alt="">
+      <img src="spark.png" alt="">
+      <img src="spark.png" alt="">
+    </div>
+    <h1>A native AI agent for <span>Mac.</span></h1>
+    <p>Work on your files with Claude, ChatGPT, or local models.<br> Review changes before they’re applied.</p>
+    <div class="actions">
+      <a class="download" href="Gerb-0.1.0-arm64.zip" download><img src="apple.svg" alt="">Download for Mac</a>
+      <button id="bored" aria-label="I’m bored"><img src="spark.png" alt=""><span>I’m bo<span class="extra">ooo</span>red</span></button>
+    </div>
+    <small>v0.1.0 · macOS 14+ · Apple silicon</small>
+    <section aria-label="Gerb screenshots">
+      <button aria-label="Previous screenshot">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+      </button>
+      <div aria-live="polite">
+        <img src="agent.png" alt="Gerb proposes a Python fix and waits for approval.">
+        <img hidden src="screenshot.png" alt="A chat reply with formatted text and a Rust code block.">
+        <img hidden src="approval.png" alt="Reviewing a proposed change in Gerb.">
+        <img hidden src="home.png" alt="The Gerb home screen.">
+      </div>
+      <button aria-label="Next screenshot">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+      </button>
+    </section>
+  </main>
+  <dialog id="setup" aria-labelledby="instructions">
+    <h2 id="instructions">Install Gerb</h2>
+    <p>This preview requires macOS 14 or later on Apple silicon. It hasn’t been notarized by Apple, so macOS may block it from opening.</p>
+    <ol>
+      <li>Open the downloaded ZIP and drag Gerb into Applications.</li>
+      <li>Open Gerb and choose a model. For local models, install <a href="https://ollama.com">Ollama</a> and download a model that supports tools.</li>
+      <li>To use a subscription, sign in through Claude Code or Codex. See the <a href="https://github.com/freddyrosa16/Gerb#models">model setup guide</a>.</li>
+    </ol>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
+  <dialog id="game" aria-labelledby="title">
+    <form method="dialog"><button>Close</button></form>
+    <h2 id="title">Catch the stars</h2>
+    <output></output>
+    <div class="board">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><defs><marker id="point" viewBox="0 0 4 4" refX="2" refY="2" markerWidth="5" markerHeight="5"><circle cx="2" cy="2" r="2" fill="white" stroke="none"/></marker></defs>
+        <polyline marker-start="url(#point)" marker-mid="url(#point)" marker-end="url(#point)"/></svg>
+      <button id="star" aria-label="Catch star"><img src="spark.png" alt=""></button>
+    </div>
+    <button id="again" hidden>Play again</button>
+  </dialog>
+</body>
+</html>

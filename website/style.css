@@ -1,0 +1,167 @@
+@font-face {
+  font-family: Nunito;
+  src: url(nunito.woff2) format('woff2');
+  font-weight: 200 1000;
+  font-display: swap;
+}
+* { box-sizing: border-box }
+html {
+  --gold: #ffda62;
+  --grid: radial-gradient(#242424 1px, transparent 1.2px) center top / 1.85rem 1.85rem #0e0e0e;
+  background: var(--grid);
+  color: #fafafa;
+  font: 650 clamp(12px, 1vw, 16px)/1.25 Nunito, sans-serif;
+}
+body { margin: auto; max-width: 100rem }
+header, nav, strong, nav a, .actions, .actions > * {
+  display: flex;
+  align-items: center;
+}
+header { justify-content: space-between; padding: 1.2rem 4.7rem 0 }
+strong { font-size: 2.5rem; font-weight: 1000; letter-spacing: -.04em; gap: .7rem }
+strong img { width: 2.8rem }
+nav { gap: 2.2rem; font-size: 1.4rem; font-weight: 800 }
+nav a { gap: .4rem }
+nav img { width: 2.2rem }
+nav img, .download img { filter: invert(1) }
+svg {
+  width: .8em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+a { color: inherit }
+nav a, .download { text-decoration: none }
+button {
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+}
+nav :is(button,a):hover, h1 span { color: var(--gold) }
+main { position: relative; text-align: center; padding: 4rem 0 }
+h1 {
+  font-size: 4.8rem;
+  line-height: 1.1;
+  letter-spacing: -.04em;
+  font-weight: 1000;
+  margin: 0;
+}
+main p {
+  font-size: 1.75rem;
+  letter-spacing: -.02em;
+  color: #ccc;
+  margin: .6rem auto 2.5rem;
+}
+.actions { justify-content: center; gap: 1rem }
+.actions > * {
+  border-radius: 4em;
+  font-size: 1.75rem;
+  font-weight: 900;
+  letter-spacing: -.03em;
+  gap: .65em;
+  padding: .65em 1.55em;
+}
+.download { background: white; color: #080808 }
+.actions img { width: 1.2em }
+.download:hover { background: var(--gold) }
+#bored, section button {
+  background: #242424;
+  box-shadow: inset 0 0 0 1px #414141;
+  font-weight: 750;
+}
+#bored:hover, section button:hover { background: #333 }
+.extra { display: inline-block; overflow: hidden; vertical-align: bottom; width: 0 }
+#bored:is(:hover,:focus-visible) .extra { width: 1.7em; color: var(--gold) }
+small {
+  display: block;
+  margin: 1.15rem 0 2.5rem;
+  font-size: 1.3rem;
+  color: #aaa;
+}
+.sky { position: absolute; inset: 0; overflow: clip; pointer-events: none }
+.sky img { position: absolute; width: 4.6rem; rotate: 15deg; pointer-events: auto }
+.sky img:first-child { left: 8%; top: 6rem; width: 5.6rem; rotate: -15deg }
+.sky img:nth-child(2) { left: 13%; top: 16.5rem; filter: brightness(.65) hue-rotate(215deg) saturate(1.65) brightness(1.25) }
+.sky img:nth-child(3) { right: 10%; top: 6rem; filter: hue-rotate(95deg) saturate(.65) }
+.sky img:last-child { right: 11%; top: 15rem; rotate: -15deg; width: 5rem; filter: brightness(.75) hue-rotate(-55deg) saturate(1.8) }
+.sky::before {
+  content: '+';
+  position: absolute;
+  top: 10rem;
+  left: 15%;
+  color: var(--gold);
+  font: bold 2rem monospace;
+  text-shadow: -8vw 6rem, 76vw 1rem, 66vw 9rem;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .extra { transition: width .35s cubic-bezier(.2,.8,.3,1.25) }
+  .sky img, #bored img { transition: transform .55s cubic-bezier(.2,.8,.3,1.25) }
+  .sky img:hover, #bored:hover img { transform: rotate(360deg) scale(1.25) }
+}
+section { display: flex; align-items: center; justify-content: center; gap: 1.5rem }
+section div { width: min(64.5rem, 80vw); aspect-ratio: 998/742 }
+section img {
+  width: 100%;
+  border-radius: 1.3rem;
+  outline: 1px solid #ffffff57;
+  box-shadow: 0 1rem 3rem #0009;
+}
+section button {
+  width: max(44px, 3.3rem);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+}
+section svg { width: 1.7rem; stroke-width: 3 }
+dialog {
+  background: #191919;
+  color: white;
+  border: 1px solid #444;
+  border-radius: 20px;
+  width: min(94%, 490px);
+  padding: 24px;
+  font: 600 16px/1.5 Nunito, sans-serif;
+}
+dialog::backdrop { background: #000c }
+h2 { margin: 0 }
+ol { padding-left: 1.3em }
+li { margin-bottom: .75em }
+dialog button { background: white; color: #111; border-radius: 24px; padding: .45em 1.4em }
+#game form { float: right }
+#game h2 { font-size: clamp(17px, 5vw, 24px) }
+#game output { display: block; color: var(--gold); margin-top: 12px }
+.board { position: relative; height: min(46vh, 360px); background: var(--grid); margin: 16px 0 }
+.board svg { width: 100%; height: 100%; stroke: var(--gold); stroke-width: .55 }
+#star { position: absolute; transform: translate(-50%, -50%); padding: 0; background: transparent }
+#star img { display: block; width: 48px }
+@media (max-width: 1199px) {
+  h1 { font-size: 4.9vw }
+  main p { font-size: 1.85vw }
+  .sky img:nth-child(2) { left: 5% }
+  .sky img:last-child { right: 5% }
+  .sky::before { display: none }
+}
+@media (max-width: 800px) {
+  header { padding: 1.5rem 5vw 0 }
+  strong { font-size: 2rem }
+  nav { font-size: 1.25rem; gap: 4vw }
+  main { padding-top: 4rem }
+  h1 { font-size: min(9vw, 52px); max-width: 9em; margin: auto; text-wrap: balance }
+  main p { width: 88%; max-width: 26em; font-size: 1.4rem; margin: 1.25rem auto 2rem; text-wrap: balance }
+  main br { display: none }
+  .sky img:first-child, .sky img:nth-child(3) { width: 9vw; top: 2rem }
+  .sky img:nth-child(2), .sky img:last-child { width: 7vw; top: 10rem }
+  .actions > * { font-size: 1.35rem; padding: .85em 1em; gap: .4em }
+  small { font-size: 1.15rem }
+  section { flex-wrap: wrap }
+  section div { order: -1; width: 94vw }
+}
+@media (max-width: 480px) {
+  .actions { flex-direction: column }
+  .actions > * { padding: .75em 1.6em }
+  .sky img:nth-child(2), .sky img:last-child { top: 26rem; width: 10vw }
+}
