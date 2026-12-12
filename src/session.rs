@@ -111,6 +111,12 @@ pub enum UiEvent {
         chat: u64,
         turns: usize,
     },
+    /// Gerb saved a note itself, from the person's words, as the model
+    /// didn't.
+    Remembered {
+        chat: u64,
+        note: String,
+    },
     /// A compact asked for with `Command::Compact` is done.
     Compacted {
         chat: u64,
@@ -725,8 +731,9 @@ fn own_turn(
     // Memory's notes too, but no tools to save new ones.
     let mut system = system_prompt(workspace, effort);
     if crate::memory::on() {
-        system.push_str(&crate::memory::for_chat(workspace));
+        system.push_str(&crate::memory::for_chat(workspace, text));
     }
+    let notes_before = crate::memory::count();
     // Slash commands always go to the stand-in: they are exact, instant,
     // and need no model.
     let model: Box<dyn Model> = match model {
@@ -744,6 +751,9 @@ fn own_turn(
         stop,
         effort,
     );
+    if result.is_ok() && !text.starts_with('/') {
+        keep_if_said(workspace, text, notes_before, chat, outbox);
+    }
     end_checkpoint(saved, workspace, &result, None, chat, outbox);
     result
 }
@@ -804,6 +814,7 @@ fn plan_turn(
     }
     // What the person said, for the memory server to check a note's quote.
     crate::memory::note_said(chat, kept);
+    let notes_before = crate::memory::count();
     let asked_at = saved.messages.len();
     let result = cli::run_turn(
         which,
@@ -821,6 +832,9 @@ fn plan_turn(
     if let Some(stored) = saved.messages.get_mut(asked_at) {
         *stored = Message::user_text(kept);
     }
+    if result.is_ok() {
+        keep_if_said(workspace, kept, notes_before, chat, outbox);
+    }
     if let Some(id) = session {
         if let Some(i) = slot {
             saved.sessions.remove(i);
@@ -835,6 +849,23 @@ fn plan_turn(
         saved.context = Some(usage);
     }
     result
+}
+
+/// Gerb's own save, when the person said something lasting and the model
+/// saved nothing; the chat says so.
+fn keep_if_said(
+    workspace: &std::path::Path,
+    said: &str,
+    notes_before: usize,
+    chat: u64,
+    outbox: &Sender<UiEvent>,
+) {
+    if let Some(note) = crate::memory::keep_if_said(workspace, said, notes_before) {
+        let _ = outbox.send(UiEvent::Remembered {
+            chat,
+            note: note.text,
+        });
+    }
 }
 
 /// The name a model's session is saved under in a chat.

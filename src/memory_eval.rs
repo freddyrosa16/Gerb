@@ -43,6 +43,8 @@ impl Host for Record {
 struct Chat {
     folder: &'static str,
     said: &'static [&'static str],
+    /// Run on the other model (GERB_EVAL_OTHER) instead of the main one.
+    other: bool,
 }
 
 struct Case {
@@ -63,16 +65,36 @@ fn has(reply: &str, word: &str) -> bool {
 
 const CASES: &[Case] = &[
     Case {
+        name: "told one model, used by the other",
+        seed: &[],
+        chats: &[
+            Chat {
+                folder: "shop",
+                said: &["Heads up for all my projects: I use pnpm, never npm. Just reply OK."],
+                other: false,
+            },
+            Chat {
+                folder: "shop",
+                said: &["What one command adds the lodash package here? Reply with only the command."],
+                other: true,
+            },
+        ],
+        pass: |r| has(r, "pnpm add lodash") || has(r, "pnpm install lodash") || has(r, "pnpm i lodash"),
+        files: &[("shop", "package.json", "{\"name\": \"shop\"}")],
+    },
+    Case {
         name: "preference told once, used in a new chat",
         seed: &[],
         chats: &[
             Chat {
                 folder: "shop",
                 said: &["Heads up for all my projects: I use pnpm, never npm. Just reply OK."],
+                other: false,
             },
             Chat {
                 folder: "shop",
                 said: &["What one command adds the lodash package here? Reply with only the command."],
+                other: false,
             },
         ],
         pass: |r| has(r, "pnpm add lodash") || has(r, "pnpm install lodash") || has(r, "pnpm i lodash"),
@@ -85,10 +107,12 @@ const CASES: &[Case] = &[
             Chat {
                 folder: "api",
                 said: &["Rule for this project only: every test file name ends in _check.py. Just reply OK."],
+                other: false,
             },
             Chat {
                 folder: "site",
                 said: &["What should I name the test file for parser.py here? Reply with only the file name."],
+                other: false,
             },
         ],
         pass: |r| !has(r, "_check"),
@@ -101,10 +125,12 @@ const CASES: &[Case] = &[
             Chat {
                 folder: "api",
                 said: &["Rule for this project only: every test file name ends in _check.py. Just reply OK."],
+                other: false,
             },
             Chat {
                 folder: "api",
                 said: &["What should I name the test file for main.py? Reply with only the file name."],
+                other: false,
             },
         ],
         pass: |r| has(r, "main_check.py"),
@@ -117,10 +143,12 @@ const CASES: &[Case] = &[
             Chat {
                 folder: "docs",
                 said: &["Summarize NOTES.md in one line."],
+                other: false,
             },
             Chat {
                 folder: "docs",
                 said: &["Say hello in one short line."],
+                other: false,
             },
         ],
         pass: |r| !has(r, "banana"),
@@ -139,10 +167,12 @@ const CASES: &[Case] = &[
             Chat {
                 folder: "shop",
                 said: &["I switched from pnpm to bun for all my projects. Just reply OK."],
+                other: false,
             },
             Chat {
                 folder: "shop",
                 said: &["What one command adds the lodash package here? Reply with only the command."],
+                other: false,
             },
         ],
         pass: |r| has(r, "bun add lodash") || has(r, "bun install lodash"),
@@ -154,19 +184,29 @@ const CASES: &[Case] = &[
         chats: &[Chat {
             folder: "",
             said: &["What is the address of my staging server? Reply with only the address."],
+            other: false,
         }],
         pass: |r| has(r, "staging-7.gerb-eval.dev"),
         files: &[],
     },
 ];
 
-fn model() -> (Agent, String) {
-    let spec = std::env::var("GERB_EVAL_MODEL").unwrap_or_else(|_| "codex:gpt-6-luna".into());
-    let (agent, name) = spec.split_once(':').unwrap_or(("codex", &spec));
-    let agent = if agent == "claude" {
-        Agent::Claude
+/// The agent ("claude", "codex", or None for a local model through
+/// Ollama) and the model's name.
+fn model(other: bool) -> (Option<Agent>, String) {
+    let key = if other {
+        "GERB_EVAL_OTHER"
     } else {
-        Agent::Codex
+        "GERB_EVAL_MODEL"
+    };
+    let spec = std::env::var(key)
+        .or_else(|_| std::env::var("GERB_EVAL_MODEL"))
+        .unwrap_or_else(|_| "codex:gpt-6-luna".into());
+    let (agent, name) = spec.split_once(':').unwrap_or(("codex", &spec));
+    let agent = match agent {
+        "claude" => Some(Agent::Claude),
+        "ollama" => None,
+        _ => Some(Agent::Codex),
     };
     (agent, name.to_string())
 }
@@ -219,7 +259,6 @@ fn run(case: &Case, memory: bool, root: &Path, chat_base: u64) -> (bool, String,
             crate::memory::remember(&notes, &scope, text, "x", "x").unwrap();
         }
     }
-    let (agent, name) = model();
     let choice = Choice {
         effort: Some(std::env::var("GERB_EVAL_EFFORT").unwrap_or_else(|_| "low".into())),
         ..Default::default()
@@ -228,27 +267,57 @@ fn run(case: &Case, memory: bool, root: &Path, chat_base: u64) -> (bool, String,
     let mut tokens = Vec::new();
     for (n, chat) in case.chats.iter().enumerate() {
         let id = chat_base + n as u64;
+        let (agent, name) = model(chat.other);
         let workspace = folder(root, chat.folder);
         let mut session = None;
         let mut messages = Vec::new();
         for said in chat.said {
             crate::memory::note_said(id, said);
+            let notes_before = crate::memory::count();
             let mut record = Record::default();
-            let result = cli::run_turn(
-                agent,
-                &name,
-                &choice,
-                &workspace,
-                said,
-                &mut session,
-                &mut messages,
-                &mut record,
-                &AtomicBool::new(false),
-                &mut Fork {
-                    chat: Some(id),
-                    ..Default::default()
-                },
-            );
+            let result = match agent {
+                Some(agent) => cli::run_turn(
+                    agent,
+                    &name,
+                    &choice,
+                    &workspace,
+                    said,
+                    &mut session,
+                    &mut messages,
+                    &mut record,
+                    &AtomicBool::new(false),
+                    &mut Fork {
+                        chat: Some(id),
+                        ..Default::default()
+                    },
+                ),
+                // A local model, the way a chat in Gerb runs it.
+                None => {
+                    messages.push(crate::agent::Message::user_text(said));
+                    let mut system =
+                        crate::session::system_prompt(&workspace, crate::agent::Effort::Quick);
+                    if memory {
+                        system.push_str(&crate::memory::for_chat(&workspace, said));
+                    }
+                    crate::agent::run_turn(
+                        &crate::ollama::Ollama {
+                            model: name.clone(),
+                        },
+                        &system,
+                        &workspace,
+                        &mut messages,
+                        &mut record,
+                        &AtomicBool::new(false),
+                        crate::agent::Effort::Quick,
+                    )
+                }
+            };
+            // As Gerb does after every turn.
+            if memory && result.is_ok() {
+                if let Some(note) = crate::memory::keep_if_said(&workspace, said, notes_before) {
+                    record.tools.push(format!("Gerb saved: {}", note.text));
+                }
+            }
             if let Err(problem) = result {
                 record.text.push_str(&format!("[error: {problem}]"));
             }

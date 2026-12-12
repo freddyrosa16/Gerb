@@ -315,6 +315,8 @@ pub fn run_turn(
             "web_search" | "read_page" => tools::WEB_SEARCH_ON.load(Ordering::Relaxed),
             _ => !workspace.as_os_str().is_empty(),
         })
+        // Gerb Memory's tools, as Claude and ChatGPT have them.
+        .chain(crate::memory::on().then(memory_specs).into_iter().flatten())
         .collect();
     let mut searches = 0;
     // A small model often answers with links when a picture was asked for;
@@ -366,7 +368,11 @@ pub fn run_turn(
                             continue;
                         }
                     }
-                    let outcome = run_tool(workspace, name, input, host, cancel);
+                    let outcome = if matches!(name.as_str(), "remember" | "search_memory") {
+                        memory_tool(workspace, name, input, messages, host)
+                    } else {
+                        run_tool(workspace, name, input, host, cancel)
+                    };
                     let (content, is_error) = match outcome {
                         Ok(output) => (output, false),
                         Err(error) => (error, true),
@@ -408,6 +414,51 @@ pub fn run_turn(
     Err(format!(
         "Stopped after {MAX_STEPS} steps without a final answer."
     ))
+}
+
+fn memory_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: "remember",
+            description: crate::memory::REMEMBER,
+            schema: crate::memory::remember_schema(),
+        },
+        ToolSpec {
+            name: "search_memory",
+            description: crate::memory::SEARCH,
+            schema: crate::memory::search_schema(),
+        },
+    ]
+}
+
+/// Gerb Memory for a local model: a note's quote is checked against what
+/// the person said in this chat, as for Claude and ChatGPT.
+fn memory_tool(
+    workspace: &Path,
+    name: &str,
+    input: &Value,
+    messages: &[Message],
+    host: &mut dyn Host,
+) -> Result<String, String> {
+    host.emit(Event::ToolStarted(tools::describe(name, input)));
+    let path = crate::memory::file().ok_or("Memory isn't available.")?;
+    let said: String = messages
+        .iter()
+        .filter(|m| m.role == Role::User)
+        .flat_map(|m| &m.blocks)
+        .filter_map(|b| match b {
+            Block::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let project = crate::memory::project(workspace);
+    let (text, failed) = crate::memory::call(name, input, (project.as_deref(), &path), &said);
+    if failed {
+        Err(text)
+    } else {
+        Ok(text)
+    }
 }
 
 fn run_tool(

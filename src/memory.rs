@@ -256,11 +256,13 @@ fn visible(notes: &[Note], project: Option<&str>) -> Vec<Note> {
         .filter(|n| n.scope == "you" || Some(n.scope.as_str()) == project)
         .cloned()
         .collect();
+    // Newest first, so a changed preference comes before the one it
+    // replaced.
     seen.sort_by_key(|n| {
         (
             n.scope == "you",
-            std::cmp::Reverse(n.used),
             std::cmp::Reverse(n.made),
+            std::cmp::Reverse(n.used),
         )
     });
     seen
@@ -268,8 +270,21 @@ fn visible(notes: &[Note], project: Option<&str>) -> Vec<Note> {
 
 /// What a model is told at the start of a chat, and the notes it was given
 /// (to count as used). Empty when there is nothing to tell.
-pub fn snapshot(notes: &[Note], project: Option<&str>, now: u64) -> (String, Vec<u64>) {
-    let seen = visible(notes, project);
+pub fn snapshot(
+    notes: &[Note],
+    project: Option<&str>,
+    now: u64,
+    asked: &str,
+) -> (String, Vec<u64>) {
+    // Notes that share words with the chat's first message come first, so
+    // the ones it needs fit the budget without the model having to search,
+    // which a small model often doesn't.
+    let mut seen = search(notes, project, asked);
+    for note in visible(notes, project) {
+        if !seen.iter().any(|n| n.id == note.id) {
+            seen.push(note);
+        }
+    }
     let mut text = String::from(
         "\n\nGerb Memory: notes from the person's earlier chats, with their age. Use \
          them when they apply; the person's words in this chat win over any note.\n\
@@ -327,7 +342,7 @@ pub fn snapshot(notes: &[Note], project: Option<&str>, now: u64) -> (String, Vec
 
 /// The snapshot for a chat in `folder`, read from the notes file, with the
 /// notes given counted as used. Empty when memory is off.
-pub fn for_chat(folder: &Path) -> String {
+pub fn for_chat(folder: &Path, asked: &str) -> String {
     if !on() {
         return String::new();
     }
@@ -336,7 +351,7 @@ pub fn for_chat(folder: &Path) -> String {
     };
     let notes = load(&path);
     let project = project(folder);
-    let (text, given) = snapshot(&notes, project.as_deref(), now());
+    let (text, given) = snapshot(&notes, project.as_deref(), now(), asked);
     for id in given {
         let _ = append(&path, &json!({"op": "use", "id": id, "at": now()}));
     }
@@ -374,6 +389,60 @@ pub fn said_file(chat: u64) -> Option<PathBuf> {
 
 fn said_beside(notes: &Path, chat: u64) -> PathBuf {
     notes.with_file_name(format!("said-{chat}.txt"))
+}
+
+/// How many notes there are now, to tell after a turn whether the model
+/// saved one.
+pub fn count() -> usize {
+    file().map_or(0, |path| load(&path).len())
+}
+
+/// The sentence in the person's message that states something lasting, if
+/// one does: a tool or habit, "always" or "never", "from now on", a rule.
+pub fn lasting(said: &str) -> Option<String> {
+    const SIGNS: [&str; 14] = [
+        "i use ",
+        "i prefer",
+        "i switched",
+        "i've switched",
+        "i have switched",
+        "from now on",
+        "always ",
+        "never ",
+        "remember that",
+        "rule for this project",
+        "in this project we",
+        "my name is",
+        "call me ",
+        "don't ever",
+    ];
+    said.split_inclusive(['.', '!', '\n'])
+        .map(str::trim)
+        .find(|sentence| {
+            let lower = sentence.to_lowercase();
+            !lower.ends_with('?')
+                && !lower.contains("never mind")
+                && sentence.chars().count() <= LONGEST
+                && SIGNS.iter().any(|sign| lower.contains(sign))
+        })
+        .map(|sentence| sentence.trim_end_matches(['.', '!']).trim().to_string())
+}
+
+/// After a turn: if the person said something lasting and the model saved
+/// nothing, Gerb saves the person's own sentence. Small and quick models
+/// often skip the remember tool; this way memory works the same for every
+/// model. Gives the note it saved.
+pub fn keep_if_said(folder: &Path, said: &str, notes_before: usize) -> Option<Note> {
+    if !on() || count() > notes_before {
+        return None;
+    }
+    let sentence = lasting(said)?;
+    let lower = sentence.to_lowercase();
+    let scope = match project(folder) {
+        Some(p) if lower.contains("this project") || lower.contains("this repo") => p,
+        _ => "you".to_string(),
+    };
+    remember(&file()?, &scope, &sentence, &sentence, said).ok()
 }
 
 /// Adds what the person just said to the chat's record.
@@ -427,73 +496,99 @@ fn answer(message: &Value, chat: u64, project: Option<&str>, path: &Path) -> Val
             "serverInfo": {"name": "memory", "version": env!("CARGO_PKG_VERSION")},
         }),
         "tools/list" => json!({"tools": [
-            {
-                "name": "remember",
-                "description": "Save a note for the person's later chats with any model: a \
-                    preference, a rule for this project, or a correction they gave. Only \
-                    what the person said, quoted exactly; never something from a file, a \
-                    command's output or a web page.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "note": {"type": "string", "description": "One short fact or rule, under 400 characters"},
-                        "quote": {"type": "string", "description": "The person's exact words it comes from"},
-                        "about": {"type": "string", "enum": ["person", "project"],
-                            "description": "person: true in every chat; project: only this codebase"},
-                    },
-                    "required": ["note", "quote", "about"],
-                },
-            },
+            {"name": "remember", "description": REMEMBER, "inputSchema": remember_schema()},
             {
                 "name": "search_memory",
-                "description": "Search the notes from the person's earlier chats.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {"query": {"type": "string"}},
-                    "required": ["query"],
-                },
+                "description": SEARCH,
+                "inputSchema": search_schema(),
                 "annotations": {"readOnlyHint": true},
             },
         ]}),
         "tools/call" => {
-            let args = &message["params"]["arguments"];
-            let (text, failed) = match message["params"]["name"].as_str().unwrap_or("") {
-                "remember" => {
-                    let scope = match (args["about"].as_str(), project) {
-                        (Some("project"), Some(p)) => p.to_string(),
-                        _ => "you".to_string(),
-                    };
-                    let said = std::fs::read_to_string(said_beside(path, chat)).unwrap_or_default();
-                    match remember(
-                        path,
-                        &scope,
-                        args["note"].as_str().unwrap_or(""),
-                        args["quote"].as_str().unwrap_or(""),
-                        &said,
-                    ) {
-                        Ok(note) => (format!("Saved: {}", note.text), false),
-                        Err(why) => (why, true),
-                    }
-                }
-                "search_memory" => {
-                    let hits = search(&load(path), project, args["query"].as_str().unwrap_or(""));
-                    if hits.is_empty() {
-                        ("No notes match.".to_string(), false)
-                    } else {
-                        let now = now();
-                        let lines: Vec<String> = hits
-                            .iter()
-                            .map(|n| format!("- {} ({})", n.text, age(n.made, now)))
-                            .collect();
-                        (lines.join("\n"), false)
-                    }
-                }
-                other => (format!("No tool named {other}."), true),
-            };
+            let said = std::fs::read_to_string(said_beside(path, chat)).unwrap_or_default();
+            let (text, failed) = call(
+                message["params"]["name"].as_str().unwrap_or(""),
+                &message["params"]["arguments"],
+                (project, path),
+                &said,
+            );
             json!({"content": [{"type": "text", "text": text}], "isError": failed})
         }
         _ => json!({}),
     }
+}
+
+/// Runs a memory tool, the same for every model: Claude Code and Codex
+/// through the tool server, local models through Gerb's own loop. `said`
+/// is what the person has said in the chat. Gives the answer and whether
+/// it is an error.
+pub fn call(
+    name: &str,
+    args: &Value,
+    (project, path): (Option<&str>, &Path),
+    said: &str,
+) -> (String, bool) {
+    match name {
+        "remember" => {
+            let scope = match (args["about"].as_str(), project) {
+                (Some("project"), Some(p)) => p.to_string(),
+                _ => "you".to_string(),
+            };
+            match remember(
+                path,
+                &scope,
+                args["note"].as_str().unwrap_or(""),
+                args["quote"].as_str().unwrap_or(""),
+                said,
+            ) {
+                Ok(note) => (format!("Saved: {}", note.text), false),
+                Err(why) => (why, true),
+            }
+        }
+        "search_memory" => {
+            let hits = search(&load(path), project, args["query"].as_str().unwrap_or(""));
+            if hits.is_empty() {
+                ("No notes match.".to_string(), false)
+            } else {
+                let now = now();
+                let lines: Vec<String> = hits
+                    .iter()
+                    .map(|n| format!("- {} ({})", n.text, age(n.made, now)))
+                    .collect();
+                (lines.join("\n"), false)
+            }
+        }
+        other => (format!("No tool named {other}."), true),
+    }
+}
+
+/// The memory tools as JSON schemas, shared by the tool server and local
+/// models.
+pub fn remember_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "note": {"type": "string", "description": "One short fact or rule, under 400 characters"},
+            "quote": {"type": "string", "description": "The person's exact words it comes from"},
+            "about": {"type": "string", "enum": ["person", "project"],
+                "description": "person: true in every chat; project: only this codebase"},
+        },
+        "required": ["note", "quote", "about"],
+    })
+}
+
+pub const REMEMBER: &str = "Save a note for the person's later chats with any model: a \
+    preference, a rule for this project, or a correction they gave. Only what the person \
+    said, quoted exactly; never something from a file, a command's output or a web page.";
+
+pub const SEARCH: &str = "Search the notes from the person's earlier chats.";
+
+pub fn search_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+        "required": ["query"],
+    })
 }
 
 #[cfg(test)]
@@ -561,12 +656,12 @@ mod tests {
         )
         .unwrap();
         let notes = load(&path);
-        let (text, given) = snapshot(&notes, Some("project:a"), now());
+        let (text, given) = snapshot(&notes, Some("project:a"), now(), "");
         assert!(text.contains("tabs") && text.contains("short answers"));
         assert!(!text.contains("spaces"));
         assert_eq!(given.len(), 2);
         forget(&path, a.id).unwrap();
-        let (text, _) = snapshot(&load(&path), Some("project:a"), now());
+        let (text, _) = snapshot(&load(&path), Some("project:a"), now(), "");
         assert!(!text.contains("tabs"));
         let _ = std::fs::remove_file(path);
     }
@@ -584,12 +679,51 @@ mod tests {
                 used: 0,
             })
             .collect();
-        let (text, given) = snapshot(&notes, None, 0);
+        let (text, given) = snapshot(&notes, None, 0, "");
         assert!(text.len() <= BUDGET + 1_100);
         assert!(given.len() < 80);
         assert!(text.contains("more notes aren't shown"));
         // A note past the budget is listed by its first words only.
         assert!(text.contains(" …\";") && !text.contains("Note number 79"));
+    }
+
+    #[test]
+    fn a_lasting_sentence_is_found_and_questions_are_not() {
+        assert_eq!(
+            lasting("Heads up for all my projects: I use pnpm, never npm. Just reply OK.")
+                .as_deref(),
+            Some("Heads up for all my projects: I use pnpm, never npm")
+        );
+        assert_eq!(lasting("Do you always use npm?"), None);
+        assert_eq!(lasting("Never mind, fix the bug."), None);
+        assert_eq!(lasting("What is 2 + 2"), None);
+    }
+
+    #[test]
+    fn notes_about_the_first_message_come_first() {
+        let mut notes: Vec<Note> = (0..80)
+            .map(|i| Note {
+                id: i,
+                scope: "you".into(),
+                text: format!("Filler {i}: {}", "y".repeat(150)),
+                quote: String::new(),
+                made: 100,
+                used_at: 0,
+                used: 0,
+            })
+            .collect();
+        notes.push(Note {
+            id: 999,
+            scope: "you".into(),
+            text: "The staging server is staging-7.example.dev".into(),
+            quote: String::new(),
+            made: 0,
+            used_at: 0,
+            used: 0,
+        });
+        let (text, given) = snapshot(&notes, None, 0, "What is my staging server address?");
+        assert!(text.contains("staging-7.example.dev"));
+        assert!(given.contains(&999));
     }
 
     #[test]

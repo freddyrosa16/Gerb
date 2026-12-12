@@ -4234,6 +4234,11 @@ impl Delegate {
             self.add_row(chat, divider_row(self.mtm(), "arrow.triangle.swap", &words));
             return;
         }
+        if let UiEvent::Remembered { chat, note } = event {
+            let words = format!("Remembered: {note}");
+            self.add_row(chat, divider_row(self.mtm(), "brain", &words));
+            return;
+        }
         if let UiEvent::Compacted { chat, result } = event {
             match result {
                 Ok(usage) => {
@@ -4612,6 +4617,7 @@ impl Delegate {
             | UiEvent::Checkpoints { .. }
             | UiEvent::Rewound { .. }
             | UiEvent::HandedOff { .. }
+            | UiEvent::Remembered { .. }
             | UiEvent::Speaker { .. }
             | UiEvent::Settled { .. }
             | UiEvent::Stance { .. }

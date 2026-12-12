@@ -659,7 +659,7 @@ pub fn run_turn(
                 // Gerb shows none of them, so it loads no MCP servers but its
                 // own memory.
                 command.arg("--strict-mcp-config");
-                if let Some(memory) = memory_run(fork.chat, workspace, choice) {
+                if let Some(memory) = memory_run(fork.chat, workspace, choice, text) {
                     // One memory for every model: Claude Code's own is off,
                     // and Gerb's comes in through its snapshot and tools.
                     command.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
@@ -706,7 +706,7 @@ pub fn run_turn(
                         sandbox,
                     ])
                     .args(["--model", model]);
-                let memory = memory_run(fork.chat, workspace, choice);
+                let memory = memory_run(fork.chat, workspace, choice, text);
                 command.args(codex_options(
                     choice,
                     workspace.as_os_str().is_empty(),
@@ -933,7 +933,12 @@ pub struct MemoryRun {
     server: (String, Vec<String>),
 }
 
-fn memory_run(chat: Option<u64>, workspace: &Path, choice: &Choice) -> Option<MemoryRun> {
+fn memory_run(
+    chat: Option<u64>,
+    workspace: &Path,
+    choice: &Choice,
+    asked: &str,
+) -> Option<MemoryRun> {
     if !crate::memory::on() || choice.read_only || choice.budget.is_some() {
         return None;
     }
@@ -946,7 +951,7 @@ fn memory_run(chat: Option<u64>, workspace: &Path, choice: &Choice) -> Option<Me
     let chat = chat.unwrap_or(0);
     let notes = crate::memory::file()?;
     Some(MemoryRun {
-        snapshot: crate::memory::for_chat(workspace),
+        snapshot: crate::memory::for_chat(workspace, asked),
         server: (
             me,
             vec![
@@ -2691,7 +2696,7 @@ fn codex_kept_turn(
             } else {
                 folder
             };
-            let memory = memory_run(Some(chat), workspace, choice);
+            let memory = memory_run(Some(chat), workspace, choice, text);
             start_app(
                 program,
                 (model, choice, sandbox),
