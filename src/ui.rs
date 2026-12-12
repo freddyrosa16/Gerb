@@ -1190,6 +1190,7 @@ define_class!(
             for (words, action) in [
                 ("Add photos and files…", sel!(attachFiles:)),
                 ("Work in a folder…", sel!(openFolder:)),
+                ("Run in the background", sel!(runInBackground:)),
             ] {
                 let item = menu_item(mtm, words, Some(action), "");
                 unsafe { item.setTarget(Some(self)) };
@@ -1197,6 +1198,109 @@ define_class!(
             }
             let below = NSPoint::new(0.0, sender.bounds().size.height + 4.0);
             menu.popUpMenuPositioningItem_atLocation_inView(None, below, Some(sender));
+        }
+
+        /// Hands what is typed to the picked model as a background task: it
+        /// runs in its own copy of the project, in a chat of its own, while
+        /// this chat stays free. Gerb says when it is done.
+        #[unsafe(method(runInBackground:))]
+        fn run_in_background(&self, _sender: Option<&AnyObject>) {
+            let Some(folder) = self.ivars().workspace.borrow().clone() else {
+                self.toast("Open a project folder first: a background task works on a copy of it.");
+                return;
+            };
+            if crate::tasks::is_task(&folder) {
+                self.toast("This chat already is a background task.");
+                return;
+            }
+            let typed = self.views().input.stringValue().to_string();
+            if typed.trim().is_empty() {
+                self.toast("Type what the background task should do first.");
+                return;
+            }
+            let n = self.ivars().next_id.get();
+            let copy = match crate::tasks::start(&folder, n) {
+                Ok(copy) => copy,
+                Err(problem) => {
+                    self.toast(&problem);
+                    return;
+                }
+            };
+            let Some(text) = self.take_input() else {
+                return;
+            };
+            let back = self.ivars().current.get();
+            // A chat of its own in the copy, started like any chat, then
+            // back to where the person was.
+            let id = self.ivars().next_id.replace(n + 1);
+            let chat = Chat {
+                id,
+                title: NEW_CHAT.into(),
+                started: false,
+                folder: Some(copy),
+                rows: Vec::new(),
+                last_tool: Vec::new(),
+                waiting: Vec::new(),
+                activity: None,
+                context: None,
+                model: None,
+                tag: None,
+                plan: None,
+                history: Default::default(),
+                turn_rows: Vec::new(),
+            };
+            self.ivars().chats.borrow_mut().insert(0, chat);
+            self.show_chat(id);
+            self.send_text(&text, Effort::Quick);
+            self.show_chat(back);
+            self.reload_sidebar();
+            self.toast("Started in the background. Gerb tells you when it's done.");
+        }
+
+        /// Brings a finished background task's changes into its project,
+        /// as changes to look over in the git view, and closes the task.
+        #[unsafe(method(bringInTask:))]
+        fn bring_in_task(&self, _sender: Option<&AnyObject>) {
+            let Some(copy) = self.ivars().workspace.borrow().clone() else {
+                return;
+            };
+            if self.ivars().running.get().is_some() {
+                self.toast("The task is still working.");
+                return;
+            }
+            let origin = crate::tasks::origin(&copy);
+            match crate::tasks::bring_in(&copy) {
+                Ok(files) => {
+                    let words = match files {
+                        0 => "The task changed nothing; its copy is gone.".to_string(),
+                        1 => "1 file brought into your folder, to look over in the git view.".to_string(),
+                        n => format!("{n} files brought into your folder, to look over in the git view."),
+                    };
+                    self.toast(&words);
+                    self.back_to_project(origin);
+                }
+                Err(problem) => self.toast(&format!("Couldn't bring the changes in: {problem}")),
+            }
+        }
+
+        /// Throws a background task's copy away.
+        #[unsafe(method(discardTask:))]
+        fn discard_task(&self, _sender: Option<&AnyObject>) {
+            let Some(copy) = self.ivars().workspace.borrow().clone() else {
+                return;
+            };
+            if self.ivars().running.get().is_some() {
+                self.toast("The task is still working; stop it first.");
+                return;
+            }
+            let origin = crate::tasks::origin(&copy);
+            match crate::tasks::discard(&copy) {
+                Ok(()) => {
+                    self.toast("The task's copy is gone; your folder is as it was.");
+                    self.back_to_project(origin);
+                }
+                Err(problem) => self.toast(&format!("Couldn't discard it: {problem}")),
+            }
         }
 
         /// A click on the Compare button opens its menu, where the other
@@ -3839,6 +3943,22 @@ impl Delegate {
         if !self.views().git.isHidden() {
             items.insert(3, item("Show git changes", "", Action::Git));
         }
+        let folder = self.ivars().workspace.borrow().clone();
+        match folder {
+            Some(folder) if crate::tasks::is_task(&folder) => {
+                items.insert(
+                    0,
+                    item(
+                        "Bring this task's changes into the project",
+                        "",
+                        Action::BringIn,
+                    ),
+                );
+                items.insert(1, item("Discard this task", "", Action::Discard));
+            }
+            Some(_) => items.insert(3, item("Run in the background", "", Action::Background)),
+            None => {}
+        }
         for (n, entry) in crate::picker::entries().iter().enumerate() {
             if entry.ready && (entry.model.is_some() || entry.plan.is_some()) {
                 items.push(item(
@@ -4001,6 +4121,9 @@ impl Delegate {
                 Action::Settings => msg_send![self, showSettings: none],
                 Action::Memory => msg_send![self, showMemory: none],
                 Action::Providers => msg_send![self, showProviders: none],
+                Action::Background => msg_send![self, runInBackground: none],
+                Action::BringIn => msg_send![self, bringInTask: none],
+                Action::Discard => msg_send![self, discardTask: none],
                 Action::Web => msg_send![self, toggleWeb: none],
                 Action::Compare => msg_send![self, toggleCompare: none],
                 Action::Attach => msg_send![self, attachFiles: none],
@@ -5059,6 +5182,21 @@ impl Delegate {
             let _ = reply.send(false);
             return;
         };
+        // A background task edits its own copy of the project, which you
+        // look over before anything reaches your folder, so its file
+        // changes don't wait for you. Its commands still ask.
+        let in_task = self
+            .ivars()
+            .chats
+            .borrow()
+            .iter()
+            .find(|c| c.id == chat)
+            .and_then(|c| c.folder.clone())
+            .is_some_and(|f| crate::tasks::is_task(&f));
+        if in_task && matches!(ask.tool.as_str(), "write_file" | "edit_file") {
+            let _ = reply.send(true);
+            return;
+        }
         // Away from Gerb, the agent would wait unseen.
         if !self.in_front() {
             crate::notify::post(chat, "Gerb needs your OK", &ask.reason);
@@ -5302,6 +5440,29 @@ impl Delegate {
             let _ = tell.send((crate::providers_view::check(), sign_in.is_some()));
         });
         *self.ivars().providers_check.borrow_mut() = Some(heard);
+    }
+
+    /// After a task ends, its chat goes on in the project it came from.
+    fn back_to_project(&self, origin: Option<PathBuf>) {
+        let id = self.ivars().current.get();
+        if let Some(chat) = self
+            .ivars()
+            .chats
+            .borrow_mut()
+            .iter_mut()
+            .find(|c| c.id == id)
+        {
+            chat.folder = origin.clone();
+        }
+        *self.ivars().workspace.borrow_mut() = origin.clone();
+        let _ = self.ivars().session.commands.send(Command::Move {
+            chat: id,
+            folder: origin,
+        });
+        // Shown again, so the folder in the message box says the project.
+        self.show_chat(id);
+        self.refresh_git();
+        self.reload_sidebar();
     }
 
     /// The git view's status line, while it is open.
@@ -6208,13 +6369,11 @@ fn write_commit_message(
     let from_json = |text: &str| -> Option<String> {
         let json = &text[text.find('{')?..=text.rfind('}')?];
         let value: serde_json::Value = serde_json::from_str(json).ok()?;
-        let line = value["message"]
-            .as_str()?
-            .lines()
-            .next()?
-            .trim()
-            .to_string();
-        (!line.is_empty()).then_some(line)
+        let line = value["message"].as_str()?.lines().next()?.trim();
+        // Starting with a capital, as commit messages do.
+        let mut chars = line.chars();
+        let first = chars.next()?;
+        Some(first.to_uppercase().chain(chars).collect())
     };
     if let Some(model) = crate::memory::local_model() {
         let answer = crate::ollama::ask_json(

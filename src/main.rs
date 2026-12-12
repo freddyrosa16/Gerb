@@ -36,6 +36,7 @@ mod sidebar;
 mod standin;
 mod status;
 mod store;
+mod tasks;
 mod toaster;
 mod tools;
 mod ui;

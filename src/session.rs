@@ -29,6 +29,12 @@ pub enum Command {
         /// The model's logo, for the turn's checkpoint.
         logo: String,
     },
+    /// A chat now works in another folder, as when a background task ends
+    /// and its chat goes back to the project.
+    Move {
+        chat: u64,
+        folder: Option<std::path::PathBuf>,
+    },
     /// Two models take turns on one request in the chat.
     Discuss {
         chat: u64,
@@ -538,6 +544,14 @@ pub fn spawn(mut workspace: PathBuf, saved: Vec<Saved>, file: Option<PathBuf>) -
                     let _ = outbox.send(UiEvent::Finished(result));
                 }
                 Command::SetWorkspace(path) => workspace = path,
+                Command::Move { chat, folder } => {
+                    if let Some(saved) = chats.get_mut(&chat) {
+                        saved.folder = folder;
+                        // Its agents worked in the copy; fresh ones start here.
+                        saved.sessions.clear();
+                        write(&order, &chats);
+                    }
+                }
                 Command::Compact { chat, model } => {
                     let session = chats
                         .get(&chat)

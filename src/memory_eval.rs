@@ -706,3 +706,96 @@ fn own_tools_eval() {
         );
     }
 }
+
+/// What switching models mid-chat costs: a chat on one model, then the
+/// same next message on another model with Gerb's account of the chat,
+/// against the same message with no account. Run by hand:
+/// GERB_EVAL_MODEL=claude:opus GERB_EVAL_OTHER=codex:gpt-6.2-astra cargo test --release switch_eval -- --ignored --nocapture
+#[test]
+#[ignore]
+fn switch_eval() {
+    let exe = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/staging/Gerb.app/Contents/MacOS/Gerb");
+    std::env::set_var("GERB_EXE", &exe);
+    std::env::set_var("GERB_MEMORY", "off");
+    let dir = std::env::temp_dir().join(format!("gerb-switch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("shop.py"),
+        "PRICES = {'apple': 0.5, 'pear': 1.25}\n\ndef total(items):\n    return sum(PRICES[n] for n, c in items)\n",
+    )
+    .unwrap();
+    let choice = Choice {
+        effort: Some("medium".into()),
+        ..Default::default()
+    };
+    let turn = |agent: Agent,
+                name: &str,
+                text: &str,
+                messages: &mut Vec<crate::agent::Message>,
+                chat: u64| {
+        let mut record = Record::default();
+        let result = cli::run_turn(
+            agent,
+            name,
+            &choice,
+            &dir,
+            text,
+            &mut None,
+            messages,
+            &mut record,
+            &AtomicBool::new(false),
+            &mut Fork {
+                chat: Some(chat),
+                ..Default::default()
+            },
+        );
+        (result, record)
+    };
+    let (first, first_name) = model(false);
+    let (second, second_name) = model(true);
+    let (first, second) = (first.expect("a plan model"), second.expect("a plan model"));
+    let mut messages = Vec::new();
+    let mut spent_first = 0;
+    for text in [
+        "Read shop.py and tell me in one line what total() does.",
+        "There's a bug: total() ignores the count. Explain the fix in two lines, don't change the file.",
+        "Remember: in this chat we call the count 'qty'. Just reply OK.",
+    ] {
+        let (_, record) = turn(first, &first_name, text, &mut messages, 8_001);
+        spent_first += record.spent.input + record.spent.output;
+        println!("{first_name}: {} tokens | {}", record.spent.input + record.spent.output, record.text.trim().replace('\n', " ").chars().take(80).collect::<String>());
+    }
+    cli::close_all();
+    let next = "Now fix the bug in shop.py using the name we agreed for the count, and show the new total(). Code only.";
+    let brief = crate::handoff::brief(&messages, next);
+    let mut fresh = Vec::new();
+    let (_, switched) = turn(second, &second_name, &brief, &mut fresh, 8_002);
+    let _ = std::fs::write(dir.join("shop.py"), "PRICES = {'apple': 0.5, 'pear': 1.25}\n\ndef total(items):\n    return sum(PRICES[n] for n, c in items)\n");
+    cli::close_all();
+    let mut blank = Vec::new();
+    let (_, cold) = turn(second, &second_name, next, &mut blank, 8_003);
+    cli::close_all();
+    let used = |r: &Record| r.spent.input + r.spent.output;
+    println!("first model, 3 turns: {spent_first} tokens");
+    println!(
+        "switched with Gerb's account ({} characters): {} tokens, knew 'qty': {} | {}",
+        brief.len(),
+        used(&switched),
+        switched.text.contains("qty"),
+        switched
+            .text
+            .trim()
+            .replace('\n', " ")
+            .chars()
+            .take(120)
+            .collect::<String>()
+    );
+    println!(
+        "same message, no account: {} tokens, knew 'qty': {}",
+        used(&cold),
+        cold.text.contains("qty")
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
