@@ -730,9 +730,9 @@ pub fn serve_reader() -> ! {
 /// `Gerb --tools <folder> <web>`: Gerb's own tools as a tool server, so
 /// Claude Code works through Gerb's code instead of its built-in tools:
 /// the same reading, editing, commands and web tools local models have.
-/// `web` is 1 when the web tools are on. With `socket`, a change or a
-/// command first asks Gerb there, as Claude Code's approval hook does;
-/// without it (Claude Code), the hook asks before the call reaches here.
+/// `web` is 1 when the web tools are on. With `socket`, every call goes to
+/// the Gerb running the turn, which asks you for a change or a command and
+/// runs it in its own code.
 pub fn serve_tools(folder: &Path, web: bool, socket: Option<&Path>) -> ! {
     use std::io::{BufRead, Write};
     WEB_SEARCH_ON.store(web, Ordering::Relaxed);
@@ -769,11 +769,10 @@ pub fn serve_tools(folder: &Path, web: bool, socket: Option<&Path>) -> ! {
             "tools/call" => {
                 let name = message["params"]["name"].as_str().unwrap_or("");
                 let args = &message["params"]["arguments"];
-                let refused = socket
-                    .filter(|_| needs_approval(name))
-                    .and_then(|socket| ask_gerb(socket, name, args).err());
-                let (text, failed) = match refused {
-                    Some(why) => (why, true),
+                // With a socket, Gerb itself runs the call, with its
+                // approvals and checks; without one, it runs here.
+                let (text, failed) = match socket {
+                    Some(socket) => hand_to_gerb(socket, name, args),
                     None => match execute_until(folder, name, args, &AtomicBool::new(false)) {
                         Ok(output) => (output, false),
                         Err(problem) => (problem, true),
@@ -793,25 +792,26 @@ pub fn serve_tools(folder: &Path, web: bool, socket: Option<&Path>) -> ! {
     std::process::exit(0);
 }
 
-/// Asks Gerb whether a tool call may run, the way the approval hook does.
-fn ask_gerb(socket: &Path, name: &str, args: &Value) -> Result<(), String> {
+/// Hands a tool call to the Gerb running the turn, which runs it and
+/// answers with the result.
+fn hand_to_gerb(socket: &Path, name: &str, args: &Value) -> (String, bool) {
     use std::io::{BufRead, Write};
-    let question = json!({"tool_name": format!("mcp__gerb__{name}"), "tool_input": args});
-    let answer = std::os::unix::net::UnixStream::connect(socket)
-        .and_then(|mut stream| {
-            writeln!(stream, "{question}")?;
-            let mut answer = String::new();
-            std::io::BufReader::new(stream).read_line(&mut answer)?;
-            Ok(answer.trim().to_string())
-        })
-        .map_err(|e| format!("Gerb couldn't ask you: {e}"))?;
-    if answer == "allow" {
-        Ok(())
-    } else {
-        Err(answer
-            .strip_prefix("deny:")
-            .unwrap_or("Denied in Gerb.")
-            .to_string())
+    let call = json!({"call": name, "args": args});
+    let answer = std::os::unix::net::UnixStream::connect(socket).and_then(|mut stream| {
+        writeln!(stream, "{call}")?;
+        let mut answer = String::new();
+        std::io::BufReader::new(stream).read_line(&mut answer)?;
+        Ok(answer)
+    });
+    match answer
+        .ok()
+        .and_then(|a| serde_json::from_str::<Value>(&a).ok())
+    {
+        Some(answer) => (
+            answer["text"].as_str().unwrap_or("").to_string(),
+            answer["failed"] == true,
+        ),
+        None => ("Gerb didn't answer this call.".into(), true),
     }
 }
 

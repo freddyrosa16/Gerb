@@ -596,8 +596,6 @@ pub fn run_turn(
                 let own = own_tools() && !choice.read_only;
                 let matcher = if choice.read_only {
                     "Read|Grep|Glob"
-                } else if own {
-                    "mcp__gerb__run_command|mcp__gerb__write_file|mcp__gerb__edit_file"
                 } else {
                     "Bash|Edit|MultiEdit|Write|NotebookEdit"
                 };
@@ -646,14 +644,18 @@ pub fn run_turn(
                     command.arg("--tools=");
                     let me = gerb_exe().unwrap_or_default();
                     let web_flag = if web { "1" } else { "0" };
+                    // The server hands every call to this turn's Gerb over
+                    // the same socket approvals use, so Gerb runs it.
                     servers.insert(
                         "gerb".into(),
                         json!({"command": me,
-                               "args": ["--tools", workspace.display().to_string(), web_flag]}),
+                               "args": ["--tools", workspace.display().to_string(), web_flag,
+                                        socket.display().to_string()]}),
                     );
-                    allowed.extend(["mcp__gerb__read_file", "mcp__gerb__list_dir"]);
+                    // All of them: Gerb itself asks you before a change or
+                    // a command, when the call reaches it.
+                    allowed.push("mcp__gerb");
                     if web {
-                        allowed.extend(["mcp__gerb__web_search", "mcp__gerb__read_page"]);
                         rule.push_str(SOURCES_RULE);
                     }
                     if plain {
@@ -861,6 +863,17 @@ pub fn run_turn(
                 };
                 let _ = stream.write_all(answer);
             }
+            // Gerb's own tool server handing Gerb a call to run.
+            Incoming::Ask(question, mut stream) if question.get("call").is_some() => {
+                let name = question["call"].as_str().unwrap_or("").to_string();
+                let (text, failed) = gerb_call(
+                    &mut turn,
+                    (workspace, &name, &question["args"]),
+                    host,
+                    cancel,
+                );
+                let _ = writeln!(stream, "{}", json!({"text": text, "failed": failed}));
+            }
             Incoming::Ask(question, mut stream) => {
                 let allow = approve(&folder, &question, host);
                 let _ = stream.write_all(if allow { b"allow\n" } else { b"deny\n" });
@@ -1006,10 +1019,48 @@ pub fn smallest_model(agent: Agent, chat_model: &str) -> String {
     }
 }
 
-/// Whether agents work through Gerb's own tools instead of their built-in
-/// ones. Being tried: `GERB_OWN_TOOLS=1` turns it on.
+/// One call to Gerb's own tools, the same for every agent: a change or a
+/// command asks you first, an agent repeating the very same call a third
+/// time is stopped and told to try something else, and the tool runs in
+/// Gerb's code. Gives the answer and whether it is an error.
+fn gerb_call(
+    turn: &mut Turn,
+    (workspace, name, input): (&Path, &str, &Value),
+    host: &mut dyn Host,
+    cancel: &AtomicBool,
+) -> (String, bool) {
+    let signature = format!("{name} {input}");
+    let repeats = turn.calls.iter().filter(|c| **c == signature).count();
+    turn.calls.push(signature);
+    if repeats >= 2 {
+        return (
+            "You already made this exact call twice this turn and got the same answer. \
+             Don't repeat it: try a different approach, or answer with what you have."
+                .into(),
+            true,
+        );
+    }
+    if tools::needs_approval(name) && !host.approve(&tools::ask(workspace, name, input)) {
+        return ("Denied by the person.".into(), true);
+    }
+    match tools::execute_until(workspace, name, input, cancel) {
+        Ok(output) => (output, false),
+        Err(problem) => (problem, true),
+    }
+}
+
+/// Whether Claude Code and Codex work through Gerb's own tools instead of
+/// their built-in ones. On unless turned off in Settings; measured on six
+/// coding tasks, all passed both ways, with 46% fewer tokens on Fable and
+/// 6% fewer on Astra. `GERB_OWN_TOOLS` (1 or 0) decides in tests.
+pub static OWN_TOOLS: AtomicBool = AtomicBool::new(true);
+
 fn own_tools() -> bool {
-    std::env::var("GERB_OWN_TOOLS").is_ok_and(|v| v == "1")
+    match std::env::var("GERB_OWN_TOOLS").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => OWN_TOOLS.load(Ordering::Relaxed),
+    }
 }
 
 /// The Gerb to run as a tool server: `GERB_EXE` in tests, else this one.
@@ -1174,7 +1225,8 @@ fn codex_options(
 /// Told to an agent working through Gerb's own tools.
 const GERB_TOOLS_RULE: &str = " Work through the gerb tools: read_file and list_dir to look, \
 edit_file for small changes and write_file for new files, run_command for commands, and \
-web_search and read_page for the web. Changes and commands ask the person first.";
+web_search and read_page for the web. Changes and commands ask the person first, so \
+don't stop to ask whether to go ahead: when the task is clear, do all of it.";
 
 /// A chat's Claude Code, kept running between its messages.
 struct Live {
@@ -1198,12 +1250,13 @@ const IDLE: Duration = Duration::from_secs(600);
 
 fn live_signature(model: &str, choice: &Choice, folder: &Path) -> String {
     format!(
-        "{model}|{:?}|{}|{}|{}|{}",
+        "{model}|{:?}|{}|{}|{}|{}|{}",
         choice.effort,
         choice.fast,
         tools::WEB_SEARCH_ON.load(Ordering::Relaxed),
         folder.display(),
-        crate::attach::dir().is_dir()
+        crate::attach::dir().is_dir(),
+        own_tools()
     )
 }
 
@@ -1275,18 +1328,54 @@ fn start_reaper() {
 
 /// Whether a kept agent still holds this session's conversation. Gerb's
 /// sessions aren't saved by the agents, so one that isn't kept is gone.
-pub fn is_live(agent: Agent, session: &str) -> bool {
+/// It must also have been started the way this turn would start it (the
+/// same model, effort, tools and folder): one started otherwise is closed
+/// and replaced, and its conversation goes with it.
+pub fn is_live(
+    agent: Agent,
+    session: &str,
+    (model, choice, workspace): (&str, &Choice, &Path),
+) -> bool {
+    let folder = if workspace.as_os_str().is_empty() {
+        plain_folder()
+    } else {
+        workspace.to_path_buf()
+    };
     match agent {
-        Agent::Claude => LIVE.lock().is_ok_and(|mut all| {
-            all.iter_mut().any(|l| {
-                l.session.as_deref() == Some(session) && matches!(l.child.try_wait(), Ok(None))
+        Agent::Claude => {
+            let sig = live_signature(model, choice, &folder);
+            LIVE.lock().is_ok_and(|mut all| {
+                all.iter_mut().any(|l| {
+                    l.session.as_deref() == Some(session)
+                        && l.sig == sig
+                        && matches!(l.child.try_wait(), Ok(None))
+                })
             })
-        }),
-        Agent::Codex => APPS.lock().is_ok_and(|mut all| {
-            all.iter_mut()
-                .any(|a| a.thread == session && matches!(a.child.try_wait(), Ok(None)))
-        }),
+        }
+        Agent::Codex => {
+            let sandbox = if workspace.as_os_str().is_empty() {
+                "read-only"
+            } else {
+                "workspace-write"
+            };
+            let sig = codex_signature(model, choice, sandbox, &folder);
+            APPS.lock().is_ok_and(|mut all| {
+                all.iter_mut().any(|a| {
+                    a.thread == session && a.sig == sig && matches!(a.child.try_wait(), Ok(None))
+                })
+            })
+        }
     }
+}
+
+/// How a chat's Codex was started, to tell whether it can be used again.
+fn codex_signature(model: &str, choice: &Choice, sandbox: &str, folder: &Path) -> String {
+    format!(
+        "{model}|{}|{sandbox}|{}",
+        // Without the memory snapshot: a new note doesn't restart the chat.
+        codex_options(choice, sandbox == "read-only", None, own_tools()).join(" "),
+        folder.display()
+    )
 }
 
 /// Closes every kept agent, when Gerb quits.
@@ -1721,6 +1810,9 @@ fn gerb_tool(name: &str, input: &Value) -> (String, Value) {
 struct Turn {
     /// (role, block) in the order they happened.
     blocks: Vec<(Role, Block)>,
+    /// Gerb's own tool calls this turn, as name and input, to catch an
+    /// agent repeating itself.
+    calls: Vec<String>,
     /// Text being streamed right now, not yet in `blocks`.
     writing: String,
     /// Codex's command ids, waiting for their output.
@@ -2210,6 +2302,35 @@ pub fn approve_hook(socket: &str) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_call_a_third_time_is_stopped() {
+        struct Yes;
+        impl Host for Yes {
+            fn emit(&mut self, _event: Event) {}
+            fn approve(&mut self, _ask: &tools::Ask) -> bool {
+                true
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("gerb-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello").unwrap();
+        let mut turn = Turn::default();
+        let input = json!({"path": "a.txt"});
+        let call = |turn: &mut Turn| {
+            gerb_call(
+                turn,
+                (&dir, "read_file", &input),
+                &mut Yes,
+                &AtomicBool::new(false),
+            )
+        };
+        assert!(!call(&mut turn).1);
+        assert!(!call(&mut turn).1);
+        let (said, failed) = call(&mut turn);
+        assert!(failed && said.contains("twice"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn codex_tool_servers_are_found_by_name() {
@@ -2832,12 +2953,7 @@ fn codex_kept_turn(
     cancel: &AtomicBool,
     chat: u64,
 ) -> Result<(), String> {
-    let sig = format!(
-        "{model}|{}|{sandbox}|{}",
-        // Without the memory snapshot: a new note doesn't restart the chat.
-        codex_options(choice, sandbox == "read-only", None, own_tools()).join(" "),
-        folder.display()
-    );
+    let sig = codex_signature(model, choice, sandbox, folder);
     let found = APPS.lock().ok().and_then(|mut apps| {
         let at = apps
             .iter()
@@ -2950,17 +3066,7 @@ fn codex_kept_turn(
             } else {
                 folder
             };
-            let outcome = if tools::needs_approval(name)
-                && !host.approve(&tools::ask(workspace, name, &input))
-            {
-                Err("Denied by the person.".to_string())
-            } else {
-                tools::execute_until(workspace, name, &input, cancel)
-            };
-            let (text, failed) = match outcome {
-                Ok(output) => (output, false),
-                Err(problem) => (problem, true),
-            };
+            let (text, failed) = gerb_call(&mut turn, (workspace, name, &input), host, cancel);
             turn.tool_finished(&id, text.clone(), failed, host);
             let _ = app.send(&json!({"jsonrpc": "2.0", "id": call, "result": {
                 "success": !failed,

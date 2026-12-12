@@ -791,7 +791,7 @@ fn plan_turn(
     // given the whole chat so far, the same way a chat moves between models.
     let gone = session
         .as_deref()
-        .is_some_and(|id| !cli::is_live(which, id))
+        .is_some_and(|id| !cli::is_live(which, id, (name, choice, workspace)))
         || fork.at.is_some();
     // Only a move to another agent is worth a line in the chat.
     let moved = seen < saved.messages.len();

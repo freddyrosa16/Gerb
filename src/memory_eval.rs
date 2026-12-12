@@ -571,7 +571,7 @@ fn own_tools_eval() {
     let (agent, name) = model(false);
     let agent = agent.expect("a Claude or ChatGPT model");
     type Check = fn(&Path, &str) -> bool;
-    let tasks: [(&str, Check); 3] = [
+    let tasks: [(&str, Check); 6] = [
         (
             "What does add(2, 3) return with the code in calc.py as it is? Read the file. Reply with just the number.",
             |_, r| r.contains("-1"),
@@ -587,17 +587,70 @@ fn own_tools_eval() {
             "How many lines does data.txt have? Count them with a command, and reply with just the number.",
             |_, r| r.contains("37"),
         ),
+        (
+            "python3 test_shop.py fails. Find the cause, fix the code (not the test), and run the test again to show it passes.",
+            |dir, _| {
+                std::process::Command::new("python3")
+                    .arg("test_shop.py")
+                    .current_dir(dir)
+                    .status()
+                    .is_ok_and(|s| s.success())
+                    && std::fs::read_to_string(dir.join("test_shop.py"))
+                        .is_ok_and(|t| t.contains("== 8.0"))
+            },
+        ),
+        (
+            "Rename the function get_total to compute_total everywhere in this folder, then show with a search that get_total is gone.",
+            |dir, _| {
+                ["shop.py", "report.py", "test_shop.py"].iter().all(|f| {
+                    std::fs::read_to_string(dir.join(f))
+                        .is_ok_and(|t| !t.contains("get_total") && t.contains("compute_total"))
+                })
+            },
+        ),
+        (
+            "Which file defines PRICES, and what is the price of a pear in it? Reply with the file name and the price.",
+            |_, r| r.contains("prices.py") && r.contains("1.25"),
+        ),
     ];
-    for own in [false, true] {
+    let modes: Vec<bool> = match std::env::var("GERB_EVAL_OWN").as_deref() {
+        Ok("1") => vec![true],
+        Ok("0") => vec![false],
+        _ => vec![false, true],
+    };
+    for own in modes {
         std::env::set_var("GERB_OWN_TOOLS", if own { "1" } else { "0" });
         let (mut passed, mut tokens) = (0, 0);
         for (i, (task, check)) in tasks.iter().enumerate() {
+            if std::env::var("GERB_EVAL_TASK").is_ok_and(|t| t != (i + 1).to_string()) {
+                continue;
+            }
             let dir = std::env::temp_dir().join(format!("gerb-own-{own}-{i}"));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("calc.py"), "def add(a, b):\n    return a - b\n").unwrap();
             let lines: String = (0..37).map(|n| format!("row {n}\n")).collect();
             std::fs::write(dir.join("data.txt"), lines).unwrap();
+            std::fs::write(
+                dir.join("prices.py"),
+                "PRICES = {'apple': 0.5, 'pear': 1.25, 'plum': 0.8}\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("shop.py"),
+                "from prices import PRICES\n\ndef get_total(items):\n    total = 0\n    for name, count in items:\n        total += PRICES[name]\n    return total\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("report.py"),
+                "from shop import get_total\n\nprint(get_total([('apple', 2)]))\n",
+            )
+            .unwrap();
+            std::fs::write(
+                dir.join("test_shop.py"),
+                "from shop import get_total\n\ntotal = get_total([('apple', 3), ('pear', 2), ('plum', 5)])\nassert round(total, 2) == 8.0, total\nprint('ok')\n",
+            )
+            .unwrap();
             let mut host = Yes(Record::default());
             let result = cli::run_turn(
                 agent,
@@ -643,12 +696,13 @@ fn own_tools_eval() {
             let _ = std::fs::remove_dir_all(&dir);
         }
         println!(
-            "TOTAL {}: {passed}/3, {tokens} tokens",
+            "TOTAL {}: {passed}/{}, {tokens} tokens",
             if own {
                 "Gerb's tools"
             } else {
                 "built-in tools"
-            }
+            },
+            tasks.len()
         );
     }
 }

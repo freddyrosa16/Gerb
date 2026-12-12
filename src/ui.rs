@@ -862,6 +862,20 @@ define_class!(
             }
         }
 
+        #[unsafe(method(settingOwnTools:))]
+        fn setting_own_tools(&self, sender: &NSButton) {
+            let on = sender.state() == NSControlStateValueOn;
+            crate::cli::OWN_TOOLS.store(on, Ordering::Relaxed);
+            NSUserDefaults::standardUserDefaults().setBool_forKey(!on, ns_string!("BuiltInTools"));
+            // A chat's running agent is started afresh with its next
+            // message, as the tools are part of how it was started.
+            self.toast(if on {
+                "Agents now work through Gerb's tools"
+            } else {
+                "Agents now use their own tools"
+            });
+        }
+
         #[unsafe(method(settingWeb:))]
         fn setting_web(&self, sender: &NSButton) {
             let on = sender.state() == NSControlStateValueOn;
@@ -2213,6 +2227,10 @@ impl Delegate {
         let on = !NSUserDefaults::standardUserDefaults().boolForKey(ns_string!("WebSearchOff"));
         WEB_SEARCH_ON.store(on, Ordering::Relaxed);
         globe_look(&globe, on);
+        crate::cli::OWN_TOOLS.store(
+            !NSUserDefaults::standardUserDefaults().boolForKey(ns_string!("BuiltInTools")),
+            Ordering::Relaxed,
+        );
 
         let compare = symbol_button(mtm, "square.split.2x1", "", self, sel!(compareMenu:));
         compare.setAccessibilityLabel(Some(ns_string!("Talk it over")));
